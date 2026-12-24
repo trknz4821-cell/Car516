@@ -61,8 +61,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </h1>
           <p className="text-base md:text-lg text-zinc-300 leading-relaxed max-w-2xl">
             {lang === 'ar'
-              ? 'منصة متكاملة تجمع بين محرر تصميم مباشر، نظام أذكار ذكي دائم، مواقيت صلاة فلكية حسب موقعك، دعاء السفر بصوت واضح، ومشروع Android APK حقيقي لشاشات السيارات وأجهزة Android TV.'
-              : 'A complete platform uniting a live cockpit designer, non-repeating smart Adhkar, astronomical prayer times by location, voiced Travel Dua, and a buildable Android APK launcher project.'}
+              ? 'منصة متكاملة تجمع بين محرر تصميم مباشر، نظام أذكار ذكي دائم، مواقيت صلاة فلكية حسب موقعك، دعاء السفر بصوت واضح، وتطبيق Android APK حقيقي جاهز للتثبيت المباشر على شاشات السيارات وأجهزة Android TV.'
+              : 'A complete platform uniting a live cockpit designer, non-repeating smart Adhkar, astronomical prayer times by location, voiced Travel Dua, and a real signed Android APK for direct installation on head units and Android TV.'}
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -227,8 +227,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </h3>
               <p className="text-sm text-zinc-400 leading-relaxed">
                 {lang === 'ar'
-                  ? 'صدّر تصميمك بصيغة JSON أو عبر رمز QR، أو حمّل مشروع Kotlin/Gradle الكامل المضمّن بإعداداتك لبناء ملف APK الموقّع في Android Studio.'
-                  : 'Sync designs via account, JSON export, or QR code, and download the complete Kotlin/Gradle Android Studio launcher project embedded with your config.'}
+                  ? 'صدّر تصميمك بصيغة JSON أو عبر رمز QR، وحمّل ملف DRIVE-OS.apk الموقّع مباشرة للتثبيت على شاشة السيارة أو Android TV بدون فك ضغط.'
+                  : 'Sync designs via account, JSON export, or QR code, and download the signed DRIVE-OS.apk directly for installation on Android head units and Android TV.'}
               </p>
             </div>
             <button
@@ -238,7 +238,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               style={{ color: config.accentColor }}
             >
               <Smartphone size={15} />
-              <span>{lang === 'ar' ? 'صفحة تحميل المشروع والتثبيت' : 'Go to APK Project & Setup'}</span>
+              <span>{lang === 'ar' ? 'صفحة تحميل التطبيق والتثبيت' : 'Go to APK Download & Setup'}</span>
               <ArrowIcon size={15} />
             </button>
           </div>
@@ -349,8 +349,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </h3>
             <p className="text-xs text-zinc-400 leading-relaxed">
               {lang === 'ar'
-                ? 'افتح وضع العرض الكامل فوراً، أو حمّل مشروع Android المضمّن بتصميمك عبر ZIP أو رمز QR.'
-                : 'Launch fullscreen immediately, sync via QR/JSON, or compile the included Android project.'}
+                ? 'افتح وضع العرض الكامل فوراً، أو حمّل ملف DRIVE-OS.apk الموقّع مباشرة للتثبيت على شاشتك.'
+                : 'Launch fullscreen immediately, sync via QR/JSON, or download the signed DRIVE-OS.apk directly.'}
             </p>
           </div>
         </div>

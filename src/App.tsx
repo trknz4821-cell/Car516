@@ -209,7 +209,16 @@ function DriveOsApp() {
           setAdhkarLibrary(merged);
         }
         if (remoteReleases.length > 0) {
-          setRelease(remoteReleases[0]);
+          const validApkRelease = remoteReleases.find(
+            (r) =>
+              r.isBinaryAvailable &&
+              typeof r.apkDownloadUrl === 'string' &&
+              /\.apk(\?.*)?$/i.test(r.apkDownloadUrl.trim()) &&
+              !r.apkDownloadUrl.includes('android-project.zip'),
+          );
+          if (validApkRelease) {
+            setRelease(validApkRelease);
+          }
         }
       })
       .catch(() => {});

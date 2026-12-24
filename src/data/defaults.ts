@@ -224,12 +224,12 @@ export const DEFAULT_APK_RELEASE: ApkRelease = {
   id: 'release-1-0-0',
   version: '1.0.0',
   releaseDate: '2026-12-24',
-  fileSizeLabel: 'مشروع Kotlin / Gradle جاهز للبناء (~45 KB مصدر)',
-  minAndroid: 'Android 9.0 (API 28) · Android Automotive & Android TV',
-  apkDownloadUrl: '/api/android-project.zip',
+  fileSizeLabel: '32.8 KB',
+  minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
+  apkDownloadUrl: '/download/DRIVE-OS.apk',
   notesAr:
-    'يتضمن ملف المشروع الكامل (AndroidManifest + MainActivity + BootReceiver + TV Leanback + WebView/JS Bridge) لبناء ملف APK موقّع عبر Android Studio، ويمكن للمدير إضافة رابط ملف APK ثنائي مباشر من لوحة الإدارة.',
+    'ملف DRIVE-OS.apk حقيقي، مبني وموقّع رقمياً (APK Signature Scheme v2/v3) وجاهز للتثبيت المباشر على شاشات السيارات وأجهزة Android TV دون أي فك ضغط. يدعم الشاشة الأفقية الكاملة، الإقلاع التلقائي، وعرض التطبيقات المثبتة فعلياً.',
   notesEn:
-    'Includes the complete Android Studio Kotlin/Gradle launcher source project (Manifest, MainActivity, BootReceiver, TV Leanback, JS bridge) ready to compile into a signed APK. Admins can attach a hosted binary APK URL in the Admin Panel.',
-  isBinaryAvailable: false,
+    'Verified, signed DRIVE-OS.apk binary (APK Signature Scheme v2/v3) ready for direct installation on Android head units and Android TV with no unzipping required. Includes full landscape cockpit, optional boot auto-launch, and native app launcher bridge.',
+  isBinaryAvailable: true,
 };

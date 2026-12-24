@@ -1,0 +1,105 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile metadata synced after Google sign-in.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 400 },
+        "preferredLanguage": { "type": "string", "enum": ["ar", "en"] },
+        "activeDesignId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredLanguage", "updatedAt"]
+    },
+    "SavedDesign": {
+      "title": "SavedDesign",
+      "description": "User-created DRIVE OS cockpit interface configuration synced between web and Android app.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "themeId": { "type": "string", "maxLength": 64 },
+        "pairingCode": { "type": "string", "maxLength": 24 },
+        "config": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "themeId", "pairingCode", "config", "createdAt", "updatedAt"]
+    },
+    "ThemeRecord": {
+      "title": "ThemeRecord",
+      "description": "Admin-managed cockpit theme preset.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "nameAr": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["luxury", "sport", "minimal", "future"] },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "speedometerStyle": { "type": "string", "enum": ["radial", "digital", "sport", "futuristic", "luxury"] },
+        "isFree": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "nameAr", "category", "accentColor", "isFree", "updatedAt"]
+    },
+    "DhikrRecord": {
+      "title": "DhikrRecord",
+      "description": "Admin-managed authentic dhikr entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["morning", "evening", "tasbeeh", "istighfar", "salawat", "general", "home"] },
+        "textAr": { "type": "string", "maxLength": 1000 },
+        "textEn": { "type": "string", "maxLength": 1000 },
+        "sourceNote": { "type": "string", "maxLength": 200 },
+        "sourceNoteEn": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "textAr", "sourceNote", "updatedAt"]
+    },
+    "ApkReleaseRecord": {
+      "title": "ApkReleaseRecord",
+      "description": "Admin-managed Android APK release entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "maxLength": 32 },
+        "releaseDate": { "type": "string", "maxLength": 32 },
+        "fileSizeLabel": { "type": "string", "maxLength": 100 },
+        "minAndroid": { "type": "string", "maxLength": 160 },
+        "apkDownloadUrl": { "type": "string", "maxLength": 500 },
+        "notesAr": { "type": "string", "maxLength": 800 },
+        "notesEn": { "type": "string", "maxLength": 800 },
+        "isBinaryAvailable": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "releaseDate", "apkDownloadUrl", "isBinaryAvailable", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only user profile documents."
+    },
+    "/designs/{designId}": {
+      "schema": { "$ref": "SavedDesign" },
+      "description": "Saved DRIVE OS designs owned by authenticated users."
+    },
+    "/themes/{themeId}": {
+      "schema": { "$ref": "ThemeRecord" },
+      "description": "Publicly readable themes managed by admins."
+    },
+    "/adhkar/{dhikrId}": {
+      "schema": { "$ref": "DhikrRecord" },
+      "description": "Publicly readable Adhkar library managed by admins."
+    },
+    "/releases/{releaseId}": {
+      "schema": { "$ref": "ApkReleaseRecord" },
+      "description": "Publicly readable Android release records managed by admins."
+    }
+  }
+}

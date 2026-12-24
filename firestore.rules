@@ -1,0 +1,186 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'torkejffi@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'preferredLanguage', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'preferredLanguage', 'activeDesignId', 'updatedAt'])
+        && data.uid is string && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 400))
+        && data.preferredLanguage in ['ar', 'en']
+        && (!('activeDesignId' in data) || (data.activeDesignId is string && data.activeDesignId.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedDesign(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'themeId', 'pairingCode', 'config', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'themeId', 'pairingCode', 'config', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64
+        && data.pairingCode is string && data.pairingCode.size() >= 4 && data.pairingCode.size() <= 24
+        && data.config is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidThemeRecord(data) {
+      return data.keys().hasAll(['id', 'name', 'nameAr', 'category', 'accentColor', 'isFree', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'nameAr', 'category', 'accentColor', 'secondaryAccent', 'wallpaperUrl', 'backgroundCss', 'speedometerStyle', 'clockStyle', 'iconShape', 'descriptionAr', 'descriptionEn', 'inspiredBy', 'isFree', 'popularity', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 80
+        && data.category in ['luxury', 'sport', 'minimal', 'future']
+        && data.accentColor is string && data.accentColor.size() <= 16
+        && data.isFree is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDhikrRecord(data) {
+      return data.keys().hasAll(['id', 'category', 'textAr', 'sourceNote', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'category', 'textAr', 'textEn', 'sourceNote', 'sourceNoteEn', 'repeatLabel', 'updatedAt'])
+        && isValidId(data.id)
+        && data.category in ['morning', 'evening', 'tasbeeh', 'istighfar', 'salawat', 'general', 'home']
+        && data.textAr is string && data.textAr.size() >= 2 && data.textAr.size() <= 1000
+        && (!('textEn' in data) || (data.textEn is string && data.textEn.size() <= 1000))
+        && data.sourceNote is string && data.sourceNote.size() >= 1 && data.sourceNote.size() <= 200
+        && (!('sourceNoteEn' in data) || (data.sourceNoteEn is string && data.sourceNoteEn.size() <= 200))
+        && (!('repeatLabel' in data) || (data.repeatLabel is string && data.repeatLabel.size() <= 60))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApkReleaseRecord(data) {
+      return data.keys().hasAll(['id', 'version', 'releaseDate', 'apkDownloadUrl', 'isBinaryAvailable', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'version', 'releaseDate', 'fileSizeLabel', 'minAndroid', 'apkDownloadUrl', 'notesAr', 'notesEn', 'isBinaryAvailable', 'updatedAt'])
+        && isValidId(data.id)
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.releaseDate is string && data.releaseDate.size() >= 1 && data.releaseDate.size() <= 32
+        && data.apkDownloadUrl is string && data.apkDownloadUrl.size() >= 1 && data.apkDownloadUrl.size() <= 500
+        && data.isBinaryAvailable is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // Admin registry (read-only from client; bootstrap admin verified by email)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Connection test document (read denied gracefully if missing; never stores data)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // User private profiles (PII-isolated, owner/admin only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'activeDesignId', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // User saved cockpit designs
+    match /designs/{designId} {
+      allow get: if isSignedIn() && isValidId(designId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(designId)
+        && incoming().id == designId
+        && isValidSavedDesign(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(designId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && isValidSavedDesign(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'themeId', 'pairingCode', 'config', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(designId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Public catalog: Themes (Admin write only)
+    match /themes/{themeId} {
+      allow get: if isValidId(themeId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(themeId)
+        && incoming().id == themeId
+        && isValidThemeRecord(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(themeId)
+        && isValidThemeRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(themeId);
+    }
+
+    // Public catalog: Authentic Adhkar (Admin write only)
+    match /adhkar/{dhikrId} {
+      allow get: if isValidId(dhikrId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(dhikrId)
+        && incoming().id == dhikrId
+        && isValidDhikrRecord(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(dhikrId)
+        && isValidDhikrRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(dhikrId);
+    }
+
+    // Public catalog: Android APK Releases (Admin write only)
+    match /releases/{releaseId} {
+      allow get: if isValidId(releaseId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(releaseId)
+        && incoming().id == releaseId
+        && isValidApkReleaseRecord(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(releaseId)
+        && isValidApkReleaseRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(releaseId);
+    }
+  }
+}

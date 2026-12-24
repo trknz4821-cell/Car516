@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@theme {
+  --font-arabic: "Cairo", system-ui, sans-serif;
+  --font-display: "Outfit", "Cairo", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-obsidian: #060709;
+  --color-carbon: #0c0e12;
+  --color-slate-surface: #12151b;
+  --color-titanium: #1a1f28;
+  --color-silver: #c9d1dc;
+  --color-sapphire: #3b82f6;
+  --color-champagne: #d4af37;
+}
+
+:root {
+  color-scheme: dark;
+  --drive-accent: #3b82f6;
+  --drive-accent-soft: rgba(59, 130, 246, 0.14);
+  --drive-accent-glow: rgba(59, 130, 246, 0.28);
+  --drive-bg: #060709;
+  --drive-surface: rgba(16, 19, 25, 0.78);
+  --drive-border: rgba(255, 255, 255, 0.09);
+}
+
+html {
+  background-color: var(--drive-bg);
+  color: #f1f3f6;
+  font-family: "Cairo", "Outfit", system-ui, sans-serif;
+  scroll-behavior: smooth;
+}
+
+html[dir="ltr"] {
+  font-family: "Outfit", "Cairo", system-ui, sans-serif;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--drive-bg);
+  overflow-x: hidden;
+}
+
+.font-display-num {
+  font-family: "JetBrains Mono", "Outfit", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background: rgba(14, 17, 23, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.glass-subtle {
+  background: rgba(18, 22, 30, 0.62);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.accent-ring {
+  box-shadow: 0 0 0 1px var(--drive-accent-glow), 0 12px 32px -12px var(--drive-accent-glow);
+}
+
+/* Android TV / D-Pad remote focus indicator */
+.tv-mode :focus-visible,
+.tv-mode button:focus,
+.tv-mode a:focus,
+.tv-mode input:focus,
+.tv-mode select:focus {
+  outline: 3px solid var(--drive-accent);
+  outline-offset: 3px;
+  transform: scale(1.03);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), outline-color 150ms ease;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #090b0f;
+}
+::-webkit-scrollbar-thumb {
+  background: #272d38;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4252;
+}
+
+@keyframes subtleFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: subtleFadeUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-fade-up {
+    animation: none;
+  }
+  .tv-mode :focus-visible,
+  .tv-mode button:focus {
+    transform: none;
+  }
+}

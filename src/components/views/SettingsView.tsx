@@ -570,17 +570,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={config.androidPrefs[key]}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const enabled = e.target.checked;
                   onUpdateConfig((prev) => ({
                     ...prev,
-                    androidPrefs: { ...prev.androidPrefs, [key]: e.target.checked },
-                  }))
-                }
+                    androidPrefs: { ...prev.androidPrefs, [key]: enabled },
+                  }));
+                  const bridge = (
+                    window as unknown as {
+                      DriveOsNative?: {
+                        setAutoLaunchOnBoot?: (v: boolean) => void;
+                        setKeepScreenAwake?: (v: boolean) => void;
+                      };
+                    }
+                  ).DriveOsNative;
+                  if (key === 'autoLaunchOnBoot') bridge?.setAutoLaunchOnBoot?.(enabled);
+                  if (key === 'keepScreenAwake') bridge?.setKeepScreenAwake?.(enabled);
+                }}
                 className="w-4 h-4 accent-blue-500"
               />
             </label>
           ))}
         </div>
+        {typeof window !== 'undefined' &&
+          Boolean(
+            (window as unknown as { DriveOsNative?: { openHomeLauncherSettings?: () => void } })
+              .DriveOsNative?.openHomeLauncherSettings,
+          ) && (
+            <button
+              type="button"
+              onClick={() =>
+                (
+                  window as unknown as {
+                    DriveOsNative?: { openHomeLauncherSettings?: () => void };
+                  }
+                ).DriveOsNative?.openHomeLauncherSettings?.()
+              }
+              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-colors"
+            >
+              {lang === 'ar'
+                ? 'تعيين DRIVE OS كواجهة رئيسية في النظام'
+                : 'Set DRIVE OS as Default Home Launcher'}
+            </button>
+          )}
       </section>
 
       {/* Danger Zone: Clear Local Data */}

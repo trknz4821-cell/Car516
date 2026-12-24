@@ -221,15 +221,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-1-0-0',
-  version: '1.0.0',
+  id: 'release-1-1-0',
+  version: '1.1.0',
   releaseDate: '2026-12-24',
-  fileSizeLabel: '32.8 KB',
+  fileSizeLabel: 'جاري التحقق...',
   minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
   apkDownloadUrl: '/download/DRIVE-OS.apk',
   notesAr:
-    'ملف DRIVE-OS.apk حقيقي، مبني وموقّع رقمياً (APK Signature Scheme v2/v3) وجاهز للتثبيت المباشر على شاشات السيارات وأجهزة Android TV دون أي فك ضغط. يدعم الشاشة الأفقية الكاملة، الإقلاع التلقائي، وعرض التطبيقات المثبتة فعلياً.',
+    'إصدار DRIVE-OS.apk v1.1.0 مُعاد بناؤه بالكامل ليعمل ذاتياً دون إنترنت: واجهة DRIVE OS والصور والأذكار ومواقيت الصلاة مدمجة فعلياً داخل التطبيق مع شاشة بداية أنيقة واسترجاع تلقائي عند الأخطاء. موقّع بنفس مفتاح التحديث السابق للحفاظ على بياناتك وإعداداتك.',
   notesEn:
-    'Verified, signed DRIVE-OS.apk binary (APK Signature Scheme v2/v3) ready for direct installation on Android head units and Android TV with no unzipping required. Includes full landscape cockpit, optional boot auto-launch, and native app launcher bridge.',
+    'Rebuilt self-contained DRIVE-OS.apk v1.1.0: the complete DRIVE OS cockpit UI, images, Adhkar, and prayer astronomy are now bundled directly inside the APK with a branded splash screen, error recovery, and instant offline startup. Signed with the same update key to preserve user data.',
   isBinaryAvailable: true,
 };

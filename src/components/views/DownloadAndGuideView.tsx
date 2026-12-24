@@ -105,9 +105,16 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const [apkStatus, setApkStatus] = useState<ApkStatusResponse | null>(null);
   const [checkingApk, setCheckingApk] = useState(true);
   const [downloadState, setDownloadState] = useState<DownloadUiState>('idle');
+  const [isEmbeddedApk] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local',
+  );
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   useEffect(() => {
+    if (isEmbeddedApk) {
+      setCheckingApk(false);
+      return;
+    }
     let active = true;
     setCheckingApk(true);
     fetch('/api/apk-status', { cache: 'no-store' })
@@ -124,7 +131,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [isEmbeddedApk]);
 
   const hasExternalApk = isExternalApkUrl(release.apkDownloadUrl);
   const localVerified = Boolean(apkStatus?.available && apkStatus?.verified);
@@ -323,7 +330,16 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
 
               {/* Action area: iOS warning vs Verified direct APK download */}
               <div className="space-y-4">
-                {isIos ? (
+                {isEmbeddedApk ? (
+                  <div className="flex items-start gap-3 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-100 leading-relaxed">
+                    <CheckCircle2 size={17} className="shrink-0 mt-0.5 text-emerald-300" />
+                    <span>
+                      {lang === 'ar'
+                        ? `أنت تستخدم تطبيق DRIVE OS المثبت حالياً (الإصدار ${displayVersion}) وتعمل جميع الملفات والواجهات محلياً دون الحاجة لاتصال دائم بالإنترنت.`
+                        : `You are running the installed DRIVE OS app (v${displayVersion}) with all UI assets bundled locally for instant offline launch.`}
+                    </span>
+                  </div>
+                ) : isIos ? (
                   <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-5 space-y-2.5">
                     <div className="flex items-start gap-3">
                       <AlertCircle size={20} className="text-amber-300 shrink-0 mt-0.5" />

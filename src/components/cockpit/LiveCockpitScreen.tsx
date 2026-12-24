@@ -88,6 +88,29 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   const [duaOpen, setDuaOpen] = useState(false);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [showSplash, setShowSplash] = useState(fullscreenMode && config.splashEnabled);
+  const [nativeInstalledApps, setNativeInstalledApps] = useState<Array<{ name: string; packageName: string }>>([]);
+
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        DriveOsNative?: { getInstalledApps?: () => string };
+      }
+    ).DriveOsNative;
+    if (!bridge?.getInstalledApps) return;
+    try {
+      const parsed = JSON.parse(bridge.getInstalledApps() || '[]');
+      if (Array.isArray(parsed)) {
+        setNativeInstalledApps(
+          parsed.filter(
+            (item): item is { name: string; packageName: string } =>
+              Boolean(item && typeof item.name === 'string' && typeof item.packageName === 'string'),
+          ),
+        );
+      }
+    } catch {
+      // ignore malformed bridge response
+    }
+  }, []);
 
   // Music player state (real local audio files only — zero fake songs)
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -284,14 +307,21 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   const launchApp = (url?: string, packageName?: string) => {
     const bridge = (
       window as unknown as {
-        DriveOsNative?: { launchPackage: (pkg: string) => boolean };
+        DriveOsNative?: {
+          launchPackage?: (pkg: string) => boolean;
+          openExternalUrl?: (target: string) => boolean;
+        };
       }
     ).DriveOsNative;
-    if (bridge && packageName) {
+    if (bridge && packageName && bridge.launchPackage) {
       const launched = bridge.launchPackage(packageName);
       if (launched) return;
     }
     if (url) {
+      if (bridge?.openExternalUrl) {
+        bridge.openExternalUrl(url);
+        return;
+      }
       window.open(url, '_blank', 'noopener,noreferrer');
     }
   };
@@ -889,35 +919,70 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   <span>{lang === 'ar' ? folder.nameAr : folder.nameEn}</span>
                 </button>
               ))}
+              {nativeInstalledApps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveFolderId('__device_apps__')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg transition-colors ${
+                    activeFolderId === '__device_apps__'
+                      ? 'bg-white/15 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Folder size={13} />
+                  <span>{lang === 'ar' ? `تطبيقات الجهاز (${nativeInstalledApps.length})` : `Device Apps (${nativeInstalledApps.length})`}</span>
+                </button>
+              )}
             </div>
           )}
 
-          <div
-            className={`grid ${
-              config.menuLayout === 'grid-minimal'
-                ? 'grid-cols-3 sm:grid-cols-5 md:grid-cols-6'
-                : 'grid-cols-3 sm:grid-cols-5 md:grid-cols-9'
-            } gap-2.5`}
-          >
-            {displayedApps.map((appItem) => (
-              <button
-                key={appItem.id}
-                type="button"
-                onClick={() => launchApp(appItem.webUrl, appItem.packageName)}
-                className="flex flex-col items-center gap-1.5 p-2 rounded-xl hover:bg-white/8 transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
-              >
-                <AppIcon
-                  iconKey={appItem.iconKey}
-                  accent={appItem.accent}
-                  shape={config.iconShape}
-                  size={compactPreview ? 'sm' : 'md'}
-                />
-                <span className="text-[11px] font-medium text-zinc-200 truncate max-w-full">
-                  {lang === 'ar' ? appItem.nameAr : appItem.name}
-                </span>
-              </button>
-            ))}
-          </div>
+          {activeFolderId === '__device_apps__' && nativeInstalledApps.length > 0 ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-40 overflow-y-auto pr-1">
+              {nativeInstalledApps.map((devApp) => (
+                <button
+                  key={devApp.packageName}
+                  type="button"
+                  onClick={() => launchApp(undefined, devApp.packageName)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/10 text-start transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: config.accentColor }}
+                  />
+                  <span className="text-[11px] font-medium text-zinc-100 truncate">
+                    {devApp.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div
+              className={`grid ${
+                config.menuLayout === 'grid-minimal'
+                  ? 'grid-cols-3 sm:grid-cols-5 md:grid-cols-6'
+                  : 'grid-cols-3 sm:grid-cols-5 md:grid-cols-9'
+              } gap-2.5`}
+            >
+              {displayedApps.map((appItem) => (
+                <button
+                  key={appItem.id}
+                  type="button"
+                  onClick={() => launchApp(appItem.webUrl, appItem.packageName)}
+                  className="flex flex-col items-center gap-1.5 p-2 rounded-xl hover:bg-white/8 transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
+                >
+                  <AppIcon
+                    iconKey={appItem.iconKey}
+                    accent={appItem.accent}
+                    shape={config.iconShape}
+                    size={compactPreview ? 'sm' : 'md'}
+                  />
+                  <span className="text-[11px] font-medium text-zinc-200 truncate max-w-full">
+                    {lang === 'ar' ? appItem.nameAr : appItem.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

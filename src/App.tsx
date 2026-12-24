@@ -80,7 +80,11 @@ class AppErrorBoundary extends React.Component<
 function DriveOsApp() {
   const [view, setView] = useState<AppView>(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('view') === 'cockpit' || params.get('autostart') === '1') {
+    if (
+      params.get('view') === 'cockpit' ||
+      params.get('autostart') === '1' ||
+      window.location.hostname === 'appassets.driveos.local'
+    ) {
       return 'cockpit';
     }
     return 'home';
@@ -227,19 +231,58 @@ function DriveOsApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch real weather whenever coordinates change
+  // Fetch real weather whenever coordinates change (via backend proxy or direct HTTPS in standalone APK)
   const refreshWeather = useCallback(async () => {
+    const isEmbeddedApk = window.location.hostname === 'appassets.driveos.local';
+    const mapWmo = (code: number) => {
+      if (code === 0) return { ar: 'صحو', en: 'Clear sky' };
+      if (code === 1 || code === 2) return { ar: 'غائم جزئياً', en: 'Partly cloudy' };
+      if (code === 3) return { ar: 'غائم', en: 'Overcast' };
+      if (code === 45 || code === 48) return { ar: 'ضباب / عالق', en: 'Fog / Mist' };
+      if (code >= 51 && code <= 57) return { ar: 'رذاذ خفيف', en: 'Drizzle' };
+      if (code >= 61 && code <= 65) return { ar: 'أمطار', en: 'Rain' };
+      if (code >= 66 && code <= 67) return { ar: 'مطر متجمد', en: 'Freezing rain' };
+      if (code >= 71 && code <= 77) return { ar: 'ثلوج', en: 'Snow' };
+      if (code >= 80 && code <= 82) return { ar: 'زخات مطر', en: 'Rain showers' };
+      if (code >= 95) return { ar: 'عاصفة رعدية', en: 'Thunderstorm' };
+      return { ar: 'مستقر', en: 'Fair' };
+    };
+
+    const lat = encodeURIComponent(config.prayer.latitude);
+    const lon = encodeURIComponent(config.prayer.longitude);
+
     setWeatherLoading(true);
     try {
-      const res = await fetch(
-        `/api/weather?lat=${encodeURIComponent(config.prayer.latitude)}&lon=${encodeURIComponent(
-          config.prayer.longitude,
-        )}`,
+      if (!isEmbeddedApk) {
+        const res = await fetch(`/api/weather?lat=${lat}&lon=${lon}`);
+        if (res.ok) {
+          const data = await res.json();
+          setWeather({
+            ...data,
+            cityName: config.prayer.manualCityName,
+          });
+          return;
+        }
+      }
+
+      // Direct HTTPS fallback (used by standalone Android APK and if backend proxy fails)
+      const directRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`,
       );
-      if (!res.ok) throw new Error('Weather API failed');
-      const data = await res.json();
+      if (!directRes.ok) throw new Error('Direct weather API failed');
+      const raw = await directRes.json();
+      const current = raw.current || {};
+      const code = Number(current.weather_code ?? 0);
+      const labels = mapWmo(code);
       setWeather({
-        ...data,
+        temperatureC: Number(current.temperature_2m ?? 0),
+        humidityPct: Number(current.relative_humidity_2m ?? 0),
+        windKmh: Number(current.wind_speed_10m ?? 0),
+        conditionCode: code,
+        conditionAr: labels.ar,
+        conditionEn: labels.en,
+        fetchedAt: new Date().toISOString(),
+        isFallback: false,
         cityName: config.prayer.manualCityName,
       });
     } catch {

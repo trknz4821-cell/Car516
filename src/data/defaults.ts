@@ -221,15 +221,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-1-1-0',
-  version: '1.1.0',
+  id: 'release-1-2-0',
+  version: '1.2.0',
   releaseDate: '2026-12-24',
   fileSizeLabel: 'جاري التحقق...',
   minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
   apkDownloadUrl: '/download/DRIVE-OS.apk',
   notesAr:
-    'إصدار DRIVE-OS.apk v1.1.0 مُعاد بناؤه بالكامل ليعمل ذاتياً دون إنترنت: واجهة DRIVE OS والصور والأذكار ومواقيت الصلاة مدمجة فعلياً داخل التطبيق مع شاشة بداية أنيقة واسترجاع تلقائي عند الأخطاء. موقّع بنفس مفتاح التحديث السابق للحفاظ على بياناتك وإعداداتك.',
+    'إصدار DRIVE-OS.apk v1.2.0 بتصميم قمرة قيادة مستقبلية كاملة الشاشة (Full Screen): عداد سرعة مضيء ضخم يساراً، منصة السيارة الديناميكية مع إضاءة محيطية في المنتصف، لوحة تطبيقات قابلة للترتيب والتفضيل يميناً، شريط ساعة وطقس علوي، مواقيت صلاة بعدّاد حي، شريط أذكار متغير، ومشغل صوت واختصارات سفلية.',
   notesEn:
-    'Rebuilt self-contained DRIVE-OS.apk v1.1.0: the complete DRIVE OS cockpit UI, images, Adhkar, and prayer astronomy are now bundled directly inside the APK with a branded splash screen, error recovery, and instant offline startup. Signed with the same update key to preserve user data.',
+    'DRIVE-OS.apk v1.2.0 introduces a completely redesigned fullscreen futuristic cockpit: oversized luminous speedometer on the left, dynamic vehicle hero stage with ambient studio lighting in the center, sortable/favorite apps dock on the right, top clock/weather bar, live prayer times, auto-rotating Adhkar ribbon, and bottom audio/system console.',
   isBinaryAvailable: true,
 };

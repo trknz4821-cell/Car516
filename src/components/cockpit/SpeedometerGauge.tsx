@@ -8,10 +8,12 @@ interface SpeedometerGaugeProps {
   gpsStatus: 'idle' | 'active' | 'denied' | 'unavailable';
   accentColor: string;
   secondaryAccent: string;
-  size: WidgetSize;
+  size: WidgetSize | 'xl';
   lang: 'ar' | 'en';
   onRequestGps?: () => void;
 }
+
+const MAJOR_LABELS = [0, 40, 80, 120, 160, 200, 240];
 
 export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
   style,
@@ -25,171 +27,219 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
   onRequestGps,
 }) => {
   const maxSpeed = 240;
-  const numericSpeed = speedKmh !== null && Number.isFinite(speedKmh) ? Math.max(0, Math.round(speedKmh)) : null;
+  const numericSpeed =
+    speedKmh !== null && Number.isFinite(speedKmh) ? Math.max(0, Math.round(speedKmh)) : null;
   const pct = numericSpeed !== null ? Math.min(1, numericSpeed / maxSpeed) : 0;
   const displayValue = numericSpeed !== null ? String(numericSpeed) : '—';
 
-  const statusText =
+  const statusLabel =
     gpsStatus === 'active'
-      ? lang === 'ar'
-        ? `GPS نشط${accuracyMeters ? ` (±${Math.round(accuracyMeters)}م)` : ''}`
-        : `GPS active${accuracyMeters ? ` (±${Math.round(accuracyMeters)}m)` : ''}`
+      ? {
+          prefix: lang === 'ar' ? 'نشط' : 'Active',
+          suffix: accuracyMeters ? `±${Math.round(accuracyMeters)}${lang === 'ar' ? 'م' : 'm'}` : '',
+        }
       : gpsStatus === 'denied'
-        ? lang === 'ar'
-          ? 'تم رفض إذن الموقع'
-          : 'GPS permission denied'
+        ? { prefix: lang === 'ar' ? 'مرفوض' : 'Denied', suffix: '' }
         : gpsStatus === 'unavailable'
-          ? lang === 'ar'
-            ? 'GPS غير متاح على هذا المتصفح'
-            : 'GPS unavailable'
-          : lang === 'ar'
-            ? 'اضغط لتفعيل GPS'
-            : 'Tap to enable GPS';
+          ? { prefix: lang === 'ar' ? 'غير متاح' : 'Unavailable', suffix: '' }
+          : { prefix: lang === 'ar' ? 'اضغط لتفعيل' : 'Tap to Enable', suffix: '' };
 
-  const dim = size === 'sm' ? 132 : size === 'lg' ? 186 : 164;
+  const statusDotColor =
+    gpsStatus === 'active'
+      ? '#10B981'
+      : gpsStatus === 'denied'
+        ? '#EF4444'
+        : accentColor;
+
+  const isXl = size === 'xl';
+  const dim =
+    size === 'xl' ? 276 : size === 'lg' ? 228 : size === 'sm' ? 148 : 186;
 
   if (style === 'digital') {
     return (
-      <div className="flex flex-col items-center justify-center p-5 glass-subtle rounded-2xl">
-        <div className="font-display-num font-bold tracking-tight leading-none text-white" style={{ fontSize: size === 'lg' ? '4.75rem' : size === 'sm' ? '3rem' : '3.75rem' }}>
+      <div className="flex flex-col items-center justify-center w-full py-2">
+        <div
+          className="font-display-num font-bold tracking-tight leading-none text-white"
+          style={{
+            fontSize: size === 'xl' ? '6.2rem' : size === 'lg' ? '4.8rem' : size === 'sm' ? '3.1rem' : '4rem',
+            textShadow: `0 0 38px ${accentColor}55`,
+          }}
+        >
           {displayValue}
         </div>
-        <div className="mt-1 text-xs tracking-wider text-zinc-400">KM/H</div>
-        <div className="mt-4 w-full max-w-[190px] h-1.5 rounded-full bg-white/10 overflow-hidden">
-          <div className="h-full transition-all duration-200" style={{ width: `${pct * 100}%`, backgroundColor: accentColor }} />
+        <div className="mt-1 text-xs font-semibold tracking-[0.26em] text-zinc-400">KM/H</div>
+        <div className="mt-5 w-full max-w-[230px] h-2.5 rounded-full bg-white/10 overflow-hidden p-0.5">
+          <div
+            className="h-full rounded-full transition-all duration-200"
+            style={{
+              width: `${Math.max(pct * 100, numericSpeed !== null ? 3 : 0)}%`,
+              backgroundColor: accentColor,
+              boxShadow: `0 0 14px ${accentColor}`,
+            }}
+          />
         </div>
         <button
           type="button"
           onClick={onRequestGps}
-          className="mt-3 text-[11px] text-zinc-400 hover:text-white transition-colors"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
         >
-          {statusText}
+          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: statusDotColor }} />
+          <span>
+            {statusLabel.prefix} <bdi dir="ltr">GPS</bdi>
+            {statusLabel.suffix ? ` (${statusLabel.suffix})` : ''}
+          </span>
         </button>
       </div>
     );
   }
 
   if (style === 'sport') {
-    const segments = 16;
+    const segments = 20;
     const activeSegs = Math.round(pct * segments);
     return (
-      <div className="flex flex-col items-center justify-center p-5 glass-subtle rounded-2xl">
-        <div className="flex items-end gap-1.5 h-10 mb-3" aria-hidden="true">
+      <div className="flex flex-col items-center justify-center w-full py-2">
+        <div className="flex items-end gap-1.5 h-16 mb-4" aria-hidden="true">
           {Array.from({ length: segments }).map((_, i) => {
             const lit = i < activeSegs;
-            const segColor = i > 12 ? '#EF4444' : i > 9 ? '#F59E0B' : accentColor;
+            const segColor = i > 15 ? '#EF4444' : i > 11 ? '#F59E0B' : accentColor;
             return (
               <span
                 key={i}
-                className="w-2 rounded-sm transition-colors duration-150"
+                className="w-2.5 rounded-sm transition-all duration-150"
                 style={{
-                  height: `${38 + (i / segments) * 62}%`,
-                  backgroundColor: lit ? segColor : 'rgba(255,255,255,0.1)',
+                  height: `${32 + (i / segments) * 68}%`,
+                  backgroundColor: lit ? segColor : 'rgba(255,255,255,0.09)',
+                  boxShadow: lit ? `0 0 10px ${segColor}88` : 'none',
                 }}
               />
             );
           })}
         </div>
-        <div className="flex items-baseline gap-2">
-          <span className="font-display-num font-bold leading-none text-white" style={{ fontSize: size === 'lg' ? '4.5rem' : size === 'sm' ? '2.75rem' : '3.5rem' }}>
+        <div className="flex items-baseline gap-2.5">
+          <span
+            className="font-display-num font-bold leading-none text-white"
+            style={{
+              fontSize: size === 'xl' ? '5.6rem' : size === 'lg' ? '4.4rem' : size === 'sm' ? '2.8rem' : '3.6rem',
+              textShadow: `0 0 34px ${accentColor}44`,
+            }}
+          >
             {displayValue}
           </span>
-          <span className="text-xs font-medium text-zinc-400">KM/H</span>
+          <span className="text-xs font-semibold tracking-widest text-zinc-400">KM/H</span>
         </div>
-        <button type="button" onClick={onRequestGps} className="mt-3 text-[11px] text-zinc-400 hover:text-white transition-colors">
-          {statusText}
+        <button
+          type="button"
+          onClick={onRequestGps}
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
+        >
+          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: statusDotColor }} />
+          <span>
+            {statusLabel.prefix} <bdi dir="ltr">GPS</bdi>
+            {statusLabel.suffix ? ` (${statusLabel.suffix})` : ''}
+          </span>
         </button>
       </div>
     );
   }
 
-  if (style === 'futuristic') {
-    const r = 74;
-    const circ = 2 * Math.PI * r;
-    const dashOffset = circ * (1 - pct * 0.72);
-    return (
-      <div className="flex flex-col items-center justify-center p-3">
-        <div className="relative" style={{ width: dim, height: dim }}>
-          <svg viewBox="0 0 200 200" className="w-full h-full -rotate-[220deg]">
-            <circle cx="100" cy="100" r={r + 10} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" strokeDasharray="4 6" />
-            <circle cx="100" cy="100" r={r} fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="8" strokeDasharray={`${circ * 0.72} ${circ}`} strokeLinecap="round" />
-            <circle
-              cx="100"
-              cy="100"
-              r={r}
-              fill="none"
-              stroke={accentColor}
-              strokeWidth="8"
-              strokeDasharray={circ}
-              strokeDashoffset={dashOffset}
-              strokeLinecap="round"
-              style={{ transition: 'stroke-dashoffset 220ms ease', filter: `drop-shadow(0 0 8px ${accentColor}88)` }}
-            />
-          </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="font-display-num font-bold text-white leading-none" style={{ fontSize: size === 'lg' ? '3.5rem' : size === 'sm' ? '2.25rem' : '2.9rem' }}>
-              {displayValue}
-            </span>
-            <span className="mt-1 text-[11px] tracking-widest text-zinc-400">KM/H</span>
-          </div>
-        </div>
-        <button type="button" onClick={onRequestGps} className="text-[11px] text-zinc-400 hover:text-white transition-colors -mt-3">
-          {statusText}
-        </button>
-      </div>
-    );
-  }
-
-  // Radial & Luxury SVG arc gauges
-  const r = 78;
-  const startAngle = -215;
-  const endAngle = 35;
+  // Flagship Circular Luminous Cluster (luxury / radial / futuristic)
+  const r = 82;
+  const startAngle = -220;
+  const endAngle = 40;
   const totalAngle = endAngle - startAngle;
   const needleAngle = startAngle + pct * totalAngle;
   const circ = 2 * Math.PI * r;
   const arcLen = circ * (totalAngle / 360);
   const progressLen = arcLen * pct;
+  const isFuturistic = style === 'futuristic';
   const isLuxury = style === 'luxury';
+  const gradId = `driveos-gauge-grad-${size}-${style}`;
 
   return (
-    <div className="flex flex-col items-center justify-center p-2">
-      <div className="relative" style={{ width: dim, height: dim }}>
-        <svg viewBox="0 0 200 200" className="w-full h-full">
-          {isLuxury && (
-            <circle cx="100" cy="100" r="90" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
-          )}
-          <g transform={`rotate(${startAngle + 90} 100 100)`}>
+    <div className="flex flex-col items-center justify-center w-full">
+      <div
+        className={`relative ${isXl ? 'w-full max-w-[268px] xl:max-w-[308px] 2xl:max-w-[356px] aspect-square' : ''}`}
+        style={isXl ? undefined : { width: dim, height: dim }}
+      >
+        {/* Soft luminous ambient halo behind dial */}
+        <div
+          className="absolute inset-6 rounded-full blur-2xl pointer-events-none"
+          style={{
+            background: `radial-gradient(circle, ${accentColor}30 0%, transparent 72%)`,
+          }}
+        />
+        <svg viewBox="0 0 220 220" className="w-full h-full relative">
+          <defs>
+            <linearGradient id={gradId} x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor={accentColor} />
+              <stop offset="70%" stopColor={secondaryAccent} />
+              <stop offset="100%" stopColor="#FFFFFF" />
+            </linearGradient>
+          </defs>
+
+          {/* Outer precision bezel rings */}
+          <circle
+            cx="110"
+            cy="110"
+            r="104"
+            fill="rgba(5,7,11,0.72)"
+            stroke="rgba(255,255,255,0.08)"
+            strokeWidth="1"
+          />
+          <circle
+            cx="110"
+            cy="110"
+            r="96"
+            fill="none"
+            stroke={isFuturistic ? `${accentColor}44` : 'rgba(255,255,255,0.06)'}
+            strokeWidth="1"
+            strokeDasharray={isFuturistic ? '4 6' : undefined}
+          />
+
+          {/* Main track & active luminous arc */}
+          <g transform={`rotate(${startAngle + 90} 110 110)`}>
             <circle
-              cx="100"
-              cy="100"
+              cx="110"
+              cy="110"
               r={r}
               fill="none"
-              stroke="rgba(255,255,255,0.1)"
-              strokeWidth={isLuxury ? '5' : '9'}
+              stroke="rgba(255,255,255,0.09)"
+              strokeWidth={isLuxury ? '6' : '9'}
               strokeDasharray={`${arcLen} ${circ}`}
               strokeLinecap="round"
             />
             {progressLen > 0.5 && (
               <circle
-                cx="100"
-                cy="100"
+                cx="110"
+                cy="110"
                 r={r}
                 fill="none"
-                stroke={accentColor}
-                strokeWidth={isLuxury ? '5' : '9'}
+                stroke={`url(#${gradId})`}
+                strokeWidth={isLuxury ? '6' : '9'}
                 strokeDasharray={`${progressLen} ${circ}`}
                 strokeLinecap="round"
-                style={{ transition: 'stroke-dasharray 220ms ease' }}
+                style={{
+                  transition: 'stroke-dasharray 240ms cubic-bezier(0.16, 1, 0.3, 1)',
+                  filter: `drop-shadow(0 0 8px ${accentColor}AA)`,
+                }}
               />
             )}
           </g>
-          {/* Tick marks */}
-          {Array.from({ length: 13 }).map((_, idx) => {
-            const ang = ((startAngle + (idx / 12) * totalAngle) * Math.PI) / 180;
-            const x1 = 100 + Math.cos(ang) * 62;
-            const y1 = 100 + Math.sin(ang) * 62;
-            const x2 = 100 + Math.cos(ang) * 69;
-            const y2 = 100 + Math.sin(ang) * 69;
+
+          {/* 25 precision ticks + major speed labels */}
+          {Array.from({ length: 25 }).map((_, idx) => {
+            const angDeg = startAngle + (idx / 24) * totalAngle;
+            const ang = (angDeg * Math.PI) / 180;
+            const isMajor = idx % 4 === 0;
+            const rInner = isMajor ? 66 : 71;
+            const rOuter = 75;
+            const x1 = 110 + Math.cos(ang) * rInner;
+            const y1 = 110 + Math.sin(ang) * rInner;
+            const x2 = 110 + Math.cos(ang) * rOuter;
+            const y2 = 110 + Math.sin(ang) * rOuter;
+            const litTick = numericSpeed !== null && idx / 24 <= pct;
             return (
               <line
                 key={idx}
@@ -197,37 +247,96 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                 y1={y1}
                 x2={x2}
                 y2={y2}
-                stroke={idx % 3 === 0 ? secondaryAccent : 'rgba(255,255,255,0.22)'}
-                strokeWidth={idx % 3 === 0 ? '2' : '1'}
+                stroke={
+                  litTick
+                    ? accentColor
+                    : isMajor
+                      ? 'rgba(255,255,255,0.6)'
+                      : 'rgba(255,255,255,0.18)'
+                }
+                strokeWidth={isMajor ? '2' : '1'}
+                strokeLinecap="round"
               />
             );
           })}
-          {/* Needle */}
+
+          {size !== 'sm' &&
+            MAJOR_LABELS.map((val, i) => {
+              const ang = ((startAngle + (i / (MAJOR_LABELS.length - 1)) * totalAngle) * Math.PI) / 180;
+              const lx = 110 + Math.cos(ang) * 53;
+              const ly = 110 + Math.sin(ang) * 53 + 3;
+              return (
+                <text
+                  key={val}
+                  x={lx}
+                  y={ly}
+                  textAnchor="middle"
+                  fill="rgba(201,209,220,0.62)"
+                  fontSize="9"
+                  fontFamily="JetBrains Mono, Outfit, monospace"
+                >
+                  {val}
+                </text>
+              );
+            })}
+
+          {/* Needle (only displayed when real GPS speed is active) */}
           {numericSpeed !== null && (
-            <g transform={`rotate(${needleAngle} 100 100)`} style={{ transition: 'transform 220ms ease' }}>
-              <line x1="100" y1="100" x2="152" y2="100" stroke={isLuxury ? secondaryAccent : accentColor} strokeWidth="2.5" strokeLinecap="round" />
+            <g
+              transform={`rotate(${needleAngle} 110 110)`}
+              style={{ transition: 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+            >
+              <line
+                x1="110"
+                y1="110"
+                x2="176"
+                y2="110"
+                stroke={accentColor}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                style={{ filter: `drop-shadow(0 0 6px ${accentColor})` }}
+              />
             </g>
           )}
-          <circle cx="100" cy="100" r="4" fill={secondaryAccent} opacity="0.6" />
         </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center pt-3">
+
+        {/* Center digital readout */}
+        <div className="absolute inset-0 flex flex-col items-center justify-center pt-2 pointer-events-none">
           <span
-            className={`font-display-num font-bold leading-none ${
-              numericSpeed === null ? 'text-zinc-400 font-light' : 'text-white'
+            className={`font-display-num font-bold leading-none tracking-tight ${
+              numericSpeed === null ? 'text-zinc-300 font-light' : 'text-white'
             }`}
-            style={{ fontSize: size === 'lg' ? '2.75rem' : size === 'sm' ? '2rem' : '2.35rem' }}
+            style={{
+              fontSize:
+                size === 'xl'
+                  ? '3.9rem'
+                  : size === 'lg'
+                    ? '3.2rem'
+                    : size === 'sm'
+                      ? '2.1rem'
+                      : '2.65rem',
+              textShadow: numericSpeed !== null ? `0 0 28px ${accentColor}77` : 'none',
+            }}
           >
             {displayValue}
           </span>
-          <span className="mt-1 text-[11px] tracking-widest text-zinc-400">KM/H</span>
+          <span className="mt-1 text-[10px] font-semibold tracking-[0.26em] text-zinc-400">
+            KM/H
+          </span>
         </div>
       </div>
+
       <button
         type="button"
         onClick={onRequestGps}
-        className="-mt-3 text-[11px] text-zinc-400 hover:text-white transition-colors"
+        dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        className="mt-1 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
       >
-        {statusText}
+        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} />
+        <span>
+          {statusLabel.prefix} <bdi dir="ltr">GPS</bdi>
+          {statusLabel.suffix ? ` (${statusLabel.suffix})` : ''}
+        </span>
       </button>
     </div>
   );

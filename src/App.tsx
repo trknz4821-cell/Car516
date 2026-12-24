@@ -367,6 +367,8 @@ function DriveOsApp() {
         fullscreenMode
         onExitFullscreen={() => navigate('home')}
         onOpenSettings={() => navigate('settings')}
+        onUpdateConfig={setConfig}
+        onNavigateView={navigate}
         onToggleTvMode={() =>
           setConfig((prev) => ({
             ...prev,

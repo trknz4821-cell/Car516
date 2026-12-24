@@ -95,6 +95,64 @@ body {
   background: #3a4252;
 }
 
+.cockpit-shell {
+  background: radial-gradient(circle at 50% 0%, rgba(26, 33, 48, 0.45) 0%, #050608 55%, #030406 100%);
+}
+
+.cockpit-pod {
+  background: linear-gradient(180deg, rgba(16, 20, 29, 0.78) 0%, rgba(9, 11, 16, 0.84) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 20px 50px -24px rgba(0, 0, 0, 0.85);
+}
+
+.cockpit-bar {
+  background: linear-gradient(180deg, rgba(14, 17, 25, 0.84) 0%, rgba(8, 10, 15, 0.9) 100%);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+@keyframes studioSweep {
+  0% {
+    transform: translateX(-65%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.22;
+  }
+  80% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translateX(185%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-studio-sweep {
+  animation: studioSweep 9s ease-in-out infinite;
+}
+
+@keyframes ambientBreathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.68;
+    transform: scale(1.03);
+  }
+}
+
+.animate-ambient-breathe {
+  animation: ambientBreathe 6s ease-in-out infinite;
+}
+
 @keyframes subtleFadeUp {
   from {
     opacity: 0;
@@ -114,7 +172,9 @@ body {
   html {
     scroll-behavior: auto;
   }
-  .animate-fade-up {
+  .animate-fade-up,
+  .animate-studio-sweep,
+  .animate-ambient-breathe {
     animation: none;
   }
   .tv-mode :focus-visible,

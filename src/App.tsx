@@ -13,6 +13,7 @@ import { DEFAULT_APK_RELEASE, DEFAULT_DESIGN_CONFIG } from './data/defaults';
 import { THEME_PRESETS } from './data/themes';
 import { INITIAL_ADHKAR_LIBRARY } from './data/adhkar';
 import { auth, googleProvider, testConnection } from './firebase/config';
+import { persistGet, persistRemove, persistSet } from './utils/storage';
 import {
   CloudDesignRecord,
   deleteCloudDhikr,
@@ -41,6 +42,7 @@ import { AdminView } from './components/views/AdminView';
 const STORAGE_ACTIVE_CONFIG = 'driveos_active_config_v1';
 const STORAGE_SAVED_DESIGNS = 'driveos_saved_designs_v1';
 const STORAGE_FAVORITE_THEMES = 'driveos_favorite_themes_v1';
+const STORAGE_LAST_WEATHER = 'driveos_last_weather_v1';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -93,11 +95,30 @@ function DriveOsApp() {
 
   const [config, setConfig] = useState<DriveDesignConfig>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_ACTIVE_CONFIG);
+      const raw = persistGet(STORAGE_ACTIVE_CONFIG);
       if (raw) {
-        const parsed = JSON.parse(raw) as DriveDesignConfig;
+        const parsed = JSON.parse(raw) as Partial<DriveDesignConfig>;
         if (parsed && parsed.schemaVersion && parsed.prayer && parsed.adhkar) {
-          return { ...DEFAULT_DESIGN_CONFIG, ...parsed };
+          return {
+            ...DEFAULT_DESIGN_CONFIG,
+            ...parsed,
+            widgets: { ...DEFAULT_DESIGN_CONFIG.widgets, ...(parsed.widgets || {}) },
+            widgetSizes: { ...DEFAULT_DESIGN_CONFIG.widgetSizes, ...(parsed.widgetSizes || {}) },
+            adhkar: { ...DEFAULT_DESIGN_CONFIG.adhkar, ...(parsed.adhkar || {}) },
+            prayer: {
+              ...DEFAULT_DESIGN_CONFIG.prayer,
+              ...(parsed.prayer || {}),
+              offsets: {
+                ...DEFAULT_DESIGN_CONFIG.prayer.offsets,
+                ...(parsed.prayer?.offsets || {}),
+              },
+            },
+            travelDua: { ...DEFAULT_DESIGN_CONFIG.travelDua, ...(parsed.travelDua || {}) },
+            androidPrefs: {
+              ...DEFAULT_DESIGN_CONFIG.androidPrefs,
+              ...(parsed.androidPrefs || {}),
+            },
+          };
         }
       }
     } catch {
@@ -108,7 +129,7 @@ function DriveOsApp() {
 
   const [savedDesigns, setSavedDesigns] = useState<DriveDesignConfig[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_SAVED_DESIGNS);
+      const raw = persistGet(STORAGE_SAVED_DESIGNS);
       if (raw) return JSON.parse(raw) as DriveDesignConfig[];
     } catch {
       // ignore
@@ -118,7 +139,7 @@ function DriveOsApp() {
 
   const [favoriteThemes, setFavoriteThemes] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_FAVORITE_THEMES);
+      const raw = persistGet(STORAGE_FAVORITE_THEMES);
       if (raw) return JSON.parse(raw) as string[];
     } catch {
       // ignore
@@ -130,8 +151,19 @@ function DriveOsApp() {
   const [adhkarLibrary, setAdhkarLibrary] = useState<DhikrEntry[]>(INITIAL_ADHKAR_LIBRARY);
   const [release, setRelease] = useState<ApkRelease>(DEFAULT_APK_RELEASE);
 
-  // Weather state (real Open-Meteo proxy)
-  const [weather, setWeather] = useState<WeatherData | null>(null);
+  // Weather state (real Open-Meteo proxy + offline last-known cache)
+  const [weather, setWeather] = useState<WeatherData | null>(() => {
+    try {
+      const cached = persistGet(STORAGE_LAST_WEATHER);
+      if (cached) {
+        const parsed = JSON.parse(cached) as WeatherData;
+        return { ...parsed, isFallback: true };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [weatherLoading, setWeatherLoading] = useState(false);
 
   // Auth & Cloud Sync state
@@ -152,29 +184,17 @@ function DriveOsApp() {
     );
   }, [lang, config.accentColor]);
 
-  // Persist active config & lists to localStorage
+  // Persist active config & lists to localStorage + Android SharedPreferences
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_ACTIVE_CONFIG, JSON.stringify(config));
-    } catch {
-      // ignore quota errors
-    }
+    persistSet(STORAGE_ACTIVE_CONFIG, JSON.stringify(config));
   }, [config]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SAVED_DESIGNS, JSON.stringify(savedDesigns));
-    } catch {
-      // ignore
-    }
+    persistSet(STORAGE_SAVED_DESIGNS, JSON.stringify(savedDesigns));
   }, [savedDesigns]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_FAVORITE_THEMES, JSON.stringify(favoriteThemes));
-    } catch {
-      // ignore
-    }
+    persistSet(STORAGE_FAVORITE_THEMES, JSON.stringify(favoriteThemes));
   }, [favoriteThemes]);
 
   // Boot Firebase connection check + auth listener + public catalog fetch
@@ -257,10 +277,13 @@ function DriveOsApp() {
         const res = await fetch(`/api/weather?lat=${lat}&lon=${lon}`);
         if (res.ok) {
           const data = await res.json();
-          setWeather({
+          const fresh: WeatherData = {
             ...data,
             cityName: config.prayer.manualCityName,
-          });
+            isFallback: false,
+          };
+          setWeather(fresh);
+          persistSet(STORAGE_LAST_WEATHER, JSON.stringify(fresh));
           return;
         }
       }
@@ -274,7 +297,7 @@ function DriveOsApp() {
       const current = raw.current || {};
       const code = Number(current.weather_code ?? 0);
       const labels = mapWmo(code);
-      setWeather({
+      const fresh: WeatherData = {
         temperatureC: Number(current.temperature_2m ?? 0),
         humidityPct: Number(current.relative_humidity_2m ?? 0),
         windKmh: Number(current.wind_speed_10m ?? 0),
@@ -284,9 +307,12 @@ function DriveOsApp() {
         fetchedAt: new Date().toISOString(),
         isFallback: false,
         cityName: config.prayer.manualCityName,
-      });
+      };
+      setWeather(fresh);
+      persistSet(STORAGE_LAST_WEATHER, JSON.stringify(fresh));
     } catch {
-      setWeather(null);
+      // Keep last cached weather marked as offline fallback
+      setWeather((prev) => (prev ? { ...prev, isFallback: true } : null));
     } finally {
       setWeatherLoading(false);
     }
@@ -346,10 +372,12 @@ function DriveOsApp() {
   };
 
   const handleResetAllData = () => {
-    localStorage.removeItem(STORAGE_ACTIVE_CONFIG);
-    localStorage.removeItem(STORAGE_SAVED_DESIGNS);
-    localStorage.removeItem(STORAGE_FAVORITE_THEMES);
-    localStorage.removeItem('driveos_adhkar_queue_v1');
+    persistRemove(STORAGE_ACTIVE_CONFIG);
+    persistRemove(STORAGE_SAVED_DESIGNS);
+    persistRemove(STORAGE_FAVORITE_THEMES);
+    persistRemove(STORAGE_LAST_WEATHER);
+    persistRemove('driveos_adhkar_queue_v1');
+    persistRemove('driveos_last_dhikr_v1');
     setConfig(DEFAULT_DESIGN_CONFIG);
     setSavedDesigns([]);
     setFavoriteThemes(['mercedes-luxury', 'gold-edition']);

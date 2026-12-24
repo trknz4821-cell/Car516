@@ -5,7 +5,7 @@ interface SpeedometerGaugeProps {
   style: SpeedometerStyle;
   speedKmh: number | null;
   accuracyMeters: number | null;
-  gpsStatus: 'idle' | 'active' | 'denied' | 'unavailable';
+  gpsStatus: 'idle' | 'searching' | 'active' | 'lost' | 'denied' | 'disabled' | 'unavailable';
   accentColor: string;
   secondaryAccent: string;
   size: WidgetSize | 'xl';
@@ -35,21 +35,29 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
   const statusLabel =
     gpsStatus === 'active'
       ? {
-          prefix: lang === 'ar' ? 'نشط' : 'Active',
+          prefix: lang === 'ar' ? 'يعمل' : 'Active',
           suffix: accuracyMeters ? `±${Math.round(accuracyMeters)}${lang === 'ar' ? 'م' : 'm'}` : '',
         }
-      : gpsStatus === 'denied'
-        ? { prefix: lang === 'ar' ? 'مرفوض' : 'Denied', suffix: '' }
-        : gpsStatus === 'unavailable'
-          ? { prefix: lang === 'ar' ? 'غير متاح' : 'Unavailable', suffix: '' }
-          : { prefix: lang === 'ar' ? 'اضغط لتفعيل' : 'Tap to Enable', suffix: '' };
+      : gpsStatus === 'searching'
+        ? { prefix: lang === 'ar' ? 'جاري البحث عن إشارة' : 'Searching', suffix: '' }
+        : gpsStatus === 'lost'
+          ? { prefix: lang === 'ar' ? 'فُقدت الإشارة' : 'Signal Lost', suffix: '' }
+          : gpsStatus === 'disabled'
+            ? { prefix: lang === 'ar' ? 'مغلق من إعدادات الجهاز' : 'Disabled in Settings', suffix: '' }
+            : gpsStatus === 'denied'
+              ? { prefix: lang === 'ar' ? 'الإذن مرفوض' : 'Permission Denied', suffix: '' }
+              : gpsStatus === 'unavailable'
+                ? { prefix: lang === 'ar' ? 'غير متاح حالياً' : 'Unavailable', suffix: '' }
+                : { prefix: lang === 'ar' ? 'اضغط لتفعيل' : 'Tap to Enable', suffix: '' };
 
   const statusDotColor =
     gpsStatus === 'active'
       ? '#10B981'
-      : gpsStatus === 'denied'
-        ? '#EF4444'
-        : accentColor;
+      : gpsStatus === 'searching'
+        ? '#F59E0B'
+        : gpsStatus === 'denied' || gpsStatus === 'lost' || gpsStatus === 'disabled'
+          ? '#EF4444'
+          : accentColor;
 
   const isXl = size === 'xl';
   const dim =

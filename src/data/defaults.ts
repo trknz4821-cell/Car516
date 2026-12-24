@@ -130,6 +130,11 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
   wallpaperUrl: CAR_ASSETS.carbonWallpaper,
   speedometerStyle: 'luxury',
   clockStyle: 'minimal',
+  clockFormat: '12h',
+  uiScale: 'normal',
+  nightMode: true,
+  splitLayout: 'speed-left',
+  gpsEnabled: false,
   iconShape: 'squircle',
   menuLayout: 'dock-bottom',
   splashTitle: 'DRIVE OS',
@@ -146,7 +151,7 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
     colorName: 'Obsidian Black',
     bodyType: 'sedan',
     showRepresentativeImage: true,
-    representativeImageUrl: CAR_ASSETS.sedanCategory,
+    representativeImageUrl: CAR_ASSETS.rearSedan,
   },
   widgets: {
     speedometer: true,
@@ -221,15 +226,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-1-2-0',
-  version: '1.2.0',
+  id: 'release-1-3-0',
+  version: '1.3.0',
   releaseDate: '2026-12-24',
   fileSizeLabel: 'جاري التحقق...',
   minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
   apkDownloadUrl: '/download/DRIVE-OS.apk',
   notesAr:
-    'إصدار DRIVE-OS.apk v1.2.0 بتصميم قمرة قيادة مستقبلية كاملة الشاشة (Full Screen): عداد سرعة مضيء ضخم يساراً، منصة السيارة الديناميكية مع إضاءة محيطية في المنتصف، لوحة تطبيقات قابلة للترتيب والتفضيل يميناً، شريط ساعة وطقس علوي، مواقيت صلاة بعدّاد حي، شريط أذكار متغير، ومشغل صوت واختصارات سفلية.',
+    'إصدار DRIVE-OS.apk v1.3.0: لوحة قيادة موحدة يمين ويسار بدون فراغات، شعارات التطبيقات الأصلية مع قراءة الأيقونات الفعلية من Android، عرض السيارة من الخلف (Rear View) بدون خلفية، مواقيت صلاة وعدّاد بخط كبير جداً، دمج الأذكار داخل لوحة المعلومات، نظام ساعة 12/24 ساعة محفوظ، حفظ تلقائي لجميع الإعدادات وحالة GPS داخل ذاكرة الجهاز، وقاعدة سيارات واسعة من 1995 حتى 2026.',
   notesEn:
-    'DRIVE-OS.apk v1.2.0 introduces a completely redesigned fullscreen futuristic cockpit: oversized luminous speedometer on the left, dynamic vehicle hero stage with ambient studio lighting in the center, sortable/favorite apps dock on the right, top clock/weather bar, live prayer times, auto-rotating Adhkar ribbon, and bottom audio/system console.',
+    'DRIVE-OS.apk v1.3.0: unified Left/Right split automotive cockpit, real brand app logos + native Android icon extraction, isolated rear-view vehicle stage, oversized next prayer countdown, integrated daily Dhikr panel, persistent 12h/24h clock, automatic SharedPreferences persistence for all settings and GPS preference, and expanded 1995–2026 classic & modern car database.',
   isBinaryAvailable: true,
 };

@@ -24,24 +24,37 @@ export const CarsView: React.FC<CarsViewProps> = ({ config, onSelectCarForDesign
 
   const filteredBrands = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return CAR_BRANDS;
-    return CAR_BRANDS.filter(
-      (b) =>
-        b.name.toLowerCase().includes(q) ||
-        b.nameAr.includes(q) ||
-        CAR_MODELS.some(
-          (m) => m.brandId === b.id && (m.name.toLowerCase().includes(q) || m.nameAr.includes(q)),
-        ),
+    const yearMatch = q.match(/\b(199\d|20[0-2]\d)\b/);
+    const yearNum = yearMatch ? Number(yearMatch[1]) : null;
+    const textQ = q.replace(/\b(199\d|20[0-2]\d)\b/g, '').trim();
+    if (!textQ && !yearNum) return CAR_BRANDS;
+    return CAR_BRANDS.filter((b) =>
+      CAR_MODELS.some((m) => {
+        if (m.brandId !== b.id) return false;
+        const okYear = !yearNum || m.years.includes(yearNum);
+        const okText =
+          !textQ ||
+          b.name.toLowerCase().includes(textQ) ||
+          b.nameAr.includes(textQ) ||
+          m.name.toLowerCase().includes(textQ) ||
+          m.nameAr.includes(textQ);
+        return okYear && okText;
+      }),
     );
   }, [search]);
 
   const brandModels = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const yearMatch = q.match(/\b(199\d|20[0-2]\d)\b/);
+    const yearNum = yearMatch ? Number(yearMatch[1]) : null;
+    const textQ = q.replace(/\b(199\d|20[0-2]\d)\b/g, '').trim();
     const ofBrand = CAR_MODELS.filter((m) => m.brandId === selectedBrandId);
-    if (!q) return ofBrand;
-    const matchModels = ofBrand.filter(
-      (m) => m.name.toLowerCase().includes(q) || m.nameAr.includes(q),
-    );
+    if (!textQ && !yearNum) return ofBrand;
+    const matchModels = ofBrand.filter((m) => {
+      const okYear = !yearNum || m.years.includes(yearNum);
+      const okText = !textQ || m.name.toLowerCase().includes(textQ) || m.nameAr.includes(textQ);
+      return okYear && okText;
+    });
     return matchModels.length > 0 ? matchModels : ofBrand;
   }, [selectedBrandId, search]);
 
@@ -195,36 +208,35 @@ export const CarsView: React.FC<CarsViewProps> = ({ config, onSelectCarForDesign
 
         {/* Selected Car Details & Preview */}
         <div className="lg:col-span-8 glass-panel rounded-2xl p-6 flex flex-col justify-between gap-6">
-          <div className="relative rounded-2xl overflow-hidden bg-[#0A0C10] border border-white/8 min-h-[240px] flex flex-col items-center justify-center p-6">
+          <div className="relative rounded-2xl overflow-hidden bg-black border border-white/8 min-h-[250px] flex flex-col items-center justify-center p-6">
             {activeModel.representativeImage ? (
-              <>
+              <div className="w-full flex flex-col items-center justify-center gap-3">
                 <img
                   src={activeModel.representativeImage}
                   alt={`${activeBrand.name} ${activeModel.name}`}
-                  className="absolute inset-0 w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
+                  className="w-full max-w-md h-48 object-contain"
+                  style={{
+                    maskImage: 'radial-gradient(ellipse 78% 78% at 50% 52%, black 58%, transparent 98%)',
+                    WebkitMaskImage: 'radial-gradient(ellipse 78% 78% at 50% 52%, black 58%, transparent 98%)',
+                  }}
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
-                <div className="relative z-10 mt-auto w-full flex flex-wrap items-end justify-between gap-2 pt-36">
-                  <div>
-                    <div className="text-xs text-zinc-300">
-                      {lang === 'ar'
-                        ? 'صورة استوديو تمثيلية للفئة (قد تختلف تفاصيل الفئة المختارة)'
-                        : 'Representative category studio render (trim details may vary)'}
-                    </div>
-                    <div className="text-2xl font-bold text-white mt-0.5">
-                      {activeBrand.name} {activeModel.name} {effectiveYear}
-                    </div>
+                <div className="text-center">
+                  <div className="text-xl font-bold text-white" dir="ltr">
+                    {activeBrand.name} {activeModel.name} {effectiveYear}
                   </div>
-                  <div className="text-xs text-zinc-200">{effectiveTrim}</div>
+                  <div className="text-xs text-zinc-400 mt-1">
+                    {lang === 'ar'
+                      ? `منظور خلفي تمثيلي للفئة · الفئة: ${effectiveTrim}`
+                      : `Representative rear view · Trim: ${effectiveTrim}`}
+                  </div>
                 </div>
-              </>
+              </div>
             ) : (
               <div className="w-full flex flex-col items-center justify-center gap-3">
                 <CarSilhouette
                   bodyType={activeModel.bodyType}
                   colorHex={activeColor.hex}
-                  className="w-full max-w-md h-36"
+                  className="w-full max-w-md h-44"
                 />
                 <div className="text-center">
                   <div className="text-xl font-bold text-white">

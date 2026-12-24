@@ -15,8 +15,8 @@ const APK_FILE_NAME = 'DRIVE-OS.apk';
 const APK_PATH = path.resolve(__dirname, 'releases', APK_FILE_NAME);
 const APK_DOWNLOAD_ROUTE = `/download/${APK_FILE_NAME}`;
 const APK_META = {
-  version: '1.2.0',
-  versionCode: 3,
+  version: '1.3.0',
+  versionCode: 4,
   packageName: 'com.driveos.launcher',
   minAndroid: 'Android 8.0 (API 26)+',
   targetAndroid: 'Android 14 (API 34)',

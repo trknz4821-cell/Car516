@@ -82,6 +82,7 @@ export interface AppShortcut {
   folderId?: string | null;
   visible: boolean;
   isSystemShortcut?: boolean;
+  iconDataUrl?: string;
 }
 
 export interface AppFolder {
@@ -170,6 +171,11 @@ export interface DriveDesignConfig {
   wallpaperUrl: string;
   speedometerStyle: SpeedometerStyle;
   clockStyle: ClockStyle;
+  clockFormat: '12h' | '24h';
+  uiScale: 'compact' | 'normal' | 'large';
+  nightMode: boolean;
+  splitLayout: 'speed-left' | 'speed-right';
+  gpsEnabled: boolean;
   iconShape: IconShape;
   menuLayout: 'dock-bottom' | 'rail-side' | 'grid-minimal';
   splashTitle: string;

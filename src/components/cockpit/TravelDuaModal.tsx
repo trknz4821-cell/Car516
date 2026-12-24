@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Square, Volume2, X } from 'lucide-react';
+import { Minus, Plus, RotateCcw, Square, Volume2, X } from 'lucide-react';
 import { TRAVEL_DUA_AUTHENTIC } from '../../data/adhkar';
 
 interface TravelDuaModalProps {
@@ -19,6 +19,7 @@ export const TravelDuaModal: React.FC<TravelDuaModalProps> = ({
 }) => {
   const [speaking, setSpeaking] = useState(false);
   const [speechNote, setSpeechNote] = useState<string | null>(null);
+  const [fontScale, setFontScale] = useState<number>(1);
 
   const stopSpeech = () => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -88,23 +89,45 @@ export const TravelDuaModal: React.FC<TravelDuaModalProps> = ({
               {lang === 'ar' ? TRAVEL_DUA_AUTHENTIC.sourceAr : TRAVEL_DUA_AUTHENTIC.sourceEn}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              stopSpeech();
-              onClose();
-            }}
-            aria-label={lang === 'ar' ? 'إغلاق دعاء السفر' : 'Close Travel Dua'}
-            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setFontScale((s) => Math.max(0.85, Number((s - 0.15).toFixed(2))))}
+              aria-label={lang === 'ar' ? 'تصغير الخط' : 'Decrease font size'}
+              className="p-2 rounded-lg bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] transition-colors"
+            >
+              <Minus size={16} />
+            </button>
+            <span className="font-display-num text-xs text-zinc-300 min-w-[42px] text-center">
+              {Math.round(fontScale * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setFontScale((s) => Math.min(1.75, Number((s + 0.15).toFixed(2))))}
+              aria-label={lang === 'ar' ? 'تكبير الخط' : 'Increase font size'}
+              className="p-2 rounded-lg bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] transition-colors"
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                stopSpeech();
+                onClose();
+              }}
+              aria-label={lang === 'ar' ? 'إغلاق دعاء السفر' : 'Close Travel Dua'}
+              className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="mt-6 space-y-5 max-h-[60vh] overflow-y-auto pe-1">
           <p
             dir="rtl"
-            className="text-xl md:text-2xl leading-[2.05] text-white font-medium text-right"
+            className="leading-[2.1] text-white font-semibold text-right transition-all"
+            style={{ fontSize: `${Math.round(24 * fontScale)}px` }}
           >
             {TRAVEL_DUA_AUTHENTIC.fullTextAr}
           </p>

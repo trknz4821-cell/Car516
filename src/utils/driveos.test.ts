@@ -195,3 +195,85 @@ test('designSync validates proper config and rejects invalid payloads', () => {
   const code = generatePairingCode('cfg-1');
   assert.match(code, /^DRV-\d{6}$/);
 });
+
+import {
+  cleanIcyField,
+  filterRadioStations,
+  parseIcyMetadataBlock,
+  repairUtf8Mojibake,
+} from './radioMeta';
+import { VERIFIED_RADIO_STATIONS } from '../data/radioStations';
+import { MORNING_ADHKAR, EVENING_ADHKAR } from '../data/morningEveningAdhkar';
+import {
+  createEmptyProgress,
+  getSectionStats,
+  hydrateProgress,
+  incrementDhikrCount,
+  resetSectionProgress,
+} from './adhkarProgress';
+
+test('radio metadata parser cleans placeholder titles and parses StreamTitle', () => {
+  assert.equal(cleanIcyField("Mini2's Broadcast"), '');
+  assert.equal(cleanIcyField('N/A'), '');
+  assert.equal(cleanIcyField('BBC Arabic'), 'BBC Arabic');
+  assert.equal(
+    parseIcyMetadataBlock("StreamTitle='سورة البقرة - عبدالباسط';StreamUrl='';"),
+    'سورة البقرة - عبدالباسط',
+  );
+  // UTF-8 bytes erroneously interpreted as Latin-1
+  const latin1Mojibake = Buffer.from('إذاعة القرآن', 'utf8').toString('latin1');
+  assert.equal(repairUtf8Mojibake(latin1Mojibake), 'إذاعة القرآن');
+});
+
+test('radio station catalog contains verified HTTPS Saudi/Quran/News/Arab/World stations and filters accurately', () => {
+  assert.ok(VERIFIED_RADIO_STATIONS.length >= 25);
+  for (const s of VERIFIED_RADIO_STATIONS) {
+    assert.ok(s.streamUrl.startsWith('https://'), `Station ${s.id} must use HTTPS`);
+  }
+  const saudi = filterRadioStations(VERIFIED_RADIO_STATIONS, 'saudi', '', []);
+  assert.ok(saudi.length >= 8);
+  const quranSearch = filterRadioStations(VERIFIED_RADIO_STATIONS, 'all', 'القرآن', []);
+  assert.ok(quranSearch.length >= 8);
+  const favs = filterRadioStations(VERIFIED_RADIO_STATIONS, 'favorites', '', ['sa-quran-sba', 'news-bbc-ar']);
+  assert.equal(favs.length, 2);
+});
+
+test('Morning & Evening Adhkar progress increments, completes, persists per day, and resets', () => {
+  assert.ok(MORNING_ADHKAR.length >= 12);
+  assert.ok(EVENING_ADHKAR.length >= 12);
+
+  const now = new Date(2026, 11, 24, 8, 0, 0);
+  const item = MORNING_ADHKAR.find((x) => x.targetCount === 3)!;
+  let prog = createEmptyProgress(now);
+
+  const r1 = incrementDhikrCount(prog, item);
+  assert.equal(r1.justCompleted, false);
+  prog = r1.next;
+
+  const r2 = incrementDhikrCount(prog, item);
+  assert.equal(r2.justCompleted, false);
+  prog = r2.next;
+
+  const r3 = incrementDhikrCount(prog, item);
+  assert.equal(r3.justCompleted, true);
+  prog = r3.next;
+
+  // Should cap at targetCount
+  const r4 = incrementDhikrCount(prog, item);
+  assert.equal(r4.justCompleted, false);
+  assert.equal(r4.next.counts[item.id], 3);
+
+  const stats = getSectionStats(prog, MORNING_ADHKAR);
+  assert.equal(stats.completedItems, 1);
+  assert.equal(stats.remainingItems, MORNING_ADHKAR.length - 1);
+
+  // Hydration preserves same-day progress and resets on a new day
+  const sameDay = hydrateProgress(JSON.stringify(prog), now);
+  assert.equal(sameDay.counts[item.id], 3);
+  const nextDay = hydrateProgress(JSON.stringify(prog), new Date(2026, 11, 25, 8, 0, 0));
+  assert.equal(nextDay.counts[item.id], undefined);
+
+  const cleared = resetSectionProgress(prog, MORNING_ADHKAR);
+  assert.equal(cleared.counts[item.id], undefined);
+});
+

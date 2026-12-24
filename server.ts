@@ -4,6 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
+import { ALLOWED_RADIO_HOSTS } from './src/data/radioStations.ts';
+import { cleanIcyField, parseIcyMetadataBlock, repairUtf8Mojibake } from './src/utils/radioMeta.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,8 +17,8 @@ const APK_FILE_NAME = 'DRIVE-OS.apk';
 const APK_PATH = path.resolve(__dirname, 'releases', APK_FILE_NAME);
 const APK_DOWNLOAD_ROUTE = `/download/${APK_FILE_NAME}`;
 const APK_META = {
-  version: '1.3.0',
-  versionCode: 4,
+  version: '1.4.0',
+  versionCode: 5,
   packageName: 'com.driveos.launcher',
   minAndroid: 'Android 8.0 (API 26)+',
   targetAndroid: 'Android 14 (API 34)',
@@ -221,6 +223,87 @@ async function startServer() {
         error: 'Weather service unavailable',
         detail: error instanceof Error ? error.message : 'Network error',
       });
+    }
+  });
+
+  // Safe HTTPS ICY metadata inspector for allowlisted live radio stations only
+  app.get('/api/radio/meta', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid stream URL' });
+      return;
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_RADIO_HOSTS.has(parsed.hostname.toLowerCase())) {
+      res.status(403).json({ error: 'Host not in verified radio allowlist' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const response = await fetch(parsed.toString(), {
+        headers: {
+          'User-Agent': 'DRIVE-OS/1.4',
+          'Icy-MetaData': '1',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        res.json({ ok: false, stationName: '', streamTitle: '', genre: '', contentType: '', reachable: false });
+        return;
+      }
+
+      const contentType = response.headers.get('content-type') || '';
+      const rawIcyName = response.headers.get('icy-name');
+      const rawIcyGenre = response.headers.get('icy-genre');
+      const metaInt = Number(response.headers.get('icy-metaint') || 0);
+
+      let streamTitle = '';
+      if (metaInt > 0 && metaInt <= 131072 && response.body) {
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let collected = 0;
+        const maxNeeded = metaInt + 1 + 4080;
+        while (collected < maxNeeded) {
+          const { value, done } = await reader.read();
+          if (done || !value) break;
+          chunks.push(value);
+          collected += value.byteLength;
+          if (collected >= metaInt + 1) {
+            const merged = Buffer.concat(chunks);
+            const metaLen = merged[metaInt] * 16;
+            if (metaLen === 0 || collected >= metaInt + 1 + metaLen) {
+              if (metaLen > 0) {
+                const rawMeta = merged.subarray(metaInt + 1, metaInt + 1 + metaLen).toString('utf8');
+                streamTitle = repairUtf8Mojibake(parseIcyMetadataBlock(rawMeta));
+              }
+              break;
+            }
+          }
+        }
+        reader.cancel().catch(() => {});
+      }
+
+      const stationName = repairUtf8Mojibake(cleanIcyField(rawIcyName));
+      const genre = repairUtf8Mojibake(cleanIcyField(rawIcyGenre));
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        reachable: true,
+        contentType,
+        stationName,
+        streamTitle,
+        genre,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch {
+      res.json({ ok: false, stationName: '', streamTitle: '', genre: '', contentType: '', reachable: false });
+    } finally {
+      clearTimeout(timer);
     }
   });
 

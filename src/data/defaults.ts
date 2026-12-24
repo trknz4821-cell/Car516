@@ -226,15 +226,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-1-3-0',
-  version: '1.3.0',
+  id: 'release-1-4-0',
+  version: '1.4.0',
   releaseDate: '2026-12-24',
   fileSizeLabel: 'جاري التحقق...',
   minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
   apkDownloadUrl: '/download/DRIVE-OS.apk',
   notesAr:
-    'إصدار DRIVE-OS.apk v1.3.0: لوحة قيادة موحدة يمين ويسار بدون فراغات، شعارات التطبيقات الأصلية مع قراءة الأيقونات الفعلية من Android، عرض السيارة من الخلف (Rear View) بدون خلفية، مواقيت صلاة وعدّاد بخط كبير جداً، دمج الأذكار داخل لوحة المعلومات، نظام ساعة 12/24 ساعة محفوظ، حفظ تلقائي لجميع الإعدادات وحالة GPS داخل ذاكرة الجهاز، وقاعدة سيارات واسعة من 1995 حتى 2026.',
+    'إصدار DRIVE-OS.apk v1.4.0: إعادة تنظيم الشاشة الرئيسية بالكامل بدون صورة السيارة لاستغلال المساحة للتطبيقات الكبيرة، راديو إنترنت مباشر بمحطات سعودية وعربية وإسلامية وعالمية موثقة مع قراءة البيانات الوصفية، قسم مستقل لأذكار الصباح والمساء مع عداد تكرار محفوظ يومياً، زر دعاء السفر البارز مع تكبير الخط، وتحسين عرض مواقيت الصلاة والعداد التنازلي الكبير.',
   notesEn:
-    'DRIVE-OS.apk v1.3.0: unified Left/Right split automotive cockpit, real brand app logos + native Android icon extraction, isolated rear-view vehicle stage, oversized next prayer countdown, integrated daily Dhikr panel, persistent 12h/24h clock, automatic SharedPreferences persistence for all settings and GPS preference, and expanded 1995–2026 classic & modern car database.',
+    'DRIVE-OS.apk v1.4.0: redesigned single-screen cockpit removing the car showcase to prioritize large app icons, live verified FM/internet radio (Saudi, Quran, News, Arab & World) with ICY metadata reading, dedicated Morning & Evening Adhkar with persistent counters, prominent Travel Dua with font zoom, and enhanced prayer countdown.',
   isBinaryAvailable: true,
 };

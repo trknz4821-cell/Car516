@@ -378,6 +378,10 @@ function DriveOsApp() {
     persistRemove(STORAGE_LAST_WEATHER);
     persistRemove('driveos_adhkar_queue_v1');
     persistRemove('driveos_last_dhikr_v1');
+    persistRemove('driveos_timed_adhkar_progress_v1');
+    persistRemove('driveos_radio_last_station_v1');
+    persistRemove('driveos_radio_favorites_v1');
+    persistRemove('driveos_radio_volume_v1');
     setConfig(DEFAULT_DESIGN_CONFIG);
     setSavedDesigns([]);
     setFavoriteThemes(['mercedes-luxury', 'gold-edition']);

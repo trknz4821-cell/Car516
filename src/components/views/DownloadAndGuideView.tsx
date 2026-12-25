@@ -1,13 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   Download,
+  ExternalLink,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Tv,
+  X,
 } from 'lucide-react';
 import { ApkRelease, DriveDesignConfig } from '../../types/driveos';
 import { CAR_ASSETS } from '../../data/cars';
@@ -34,7 +37,12 @@ interface ApkStatusResponse {
   signed: boolean;
   signatureScheme: string;
   updatedAt: string;
+  downloadUrl?: string;
+  directUrl?: string;
+  error?: string;
 }
+
+type DownloadPhase = 'idle' | 'starting' | 'downloading' | 'completed' | 'error';
 
 function detectIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -42,6 +50,22 @@ function detectIosDevice(): boolean {
   if (/iPhone|iPad|iPod/i.test(ua)) return true;
   if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
   return false;
+}
+
+function formatMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.00 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function hasValidApkZipMagic(bytes: Uint8Array): boolean {
+  // Real APK archives begin with local file header PK\x03\x04
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04
+  );
 }
 
 const FAQ_ITEMS = [
@@ -58,10 +82,10 @@ const FAQ_ITEMS = [
     aEn: 'Yes. Tapping the download button streams the signed DRIVE-OS.apk directly in your browser with no ZIP archive to extract.',
   },
   {
-    qAr: 'كيف يعمل GPS وتحديد المدينة؟',
-    qEn: 'How does GPS and city detection work?',
-    aAr: 'يستخدم التطبيق خدمات الموقع الأصلية في Android لدمج GPS والشبكة بأعلى دقة متاحة، ويعرض دقة التحديد بالمتر ويرفض الإحداثيات القديمة. عند انتقال السيارة لمدينة أخرى تتحدث المدينة والطقس ومواقيت الصلاة تلقائياً، كما يمكنك اختيار المدينة يدوياً في أي وقت.',
-    aEn: 'The app uses native Android Location Services to fuse GPS and network providers at highest available accuracy, shows accuracy in meters, rejects stale fixes, and automatically updates city, weather, and prayer times when moving between cities. Manual city selection is always available.',
+    qAr: 'ماذا أفعل إذا لم يبدأ الحفظ التلقائي على شاشة السيارة؟',
+    qEn: 'What if automatic save does not start on my car display?',
+    aAr: 'استخدم رابط «التحميل المباشر لمتصفح Android وChrome» أسفل الزر الرئيسي ليبدأ التحميل عبر مدير التنزيلات الأصلي في Android مباشرةً.',
+    aEn: 'Tap the direct download link below the primary button to trigger Android DownloadManager directly.',
   },
   {
     qAr: 'هل يعمل التطبيق بدون إنترنت؟',
@@ -81,47 +105,259 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const [isIos] = useState<boolean>(() => detectIosDevice());
   const [apkStatus, setApkStatus] = useState<ApkStatusResponse | null>(null);
   const [checking, setChecking] = useState(false);
-  const [downloadStarted, setDownloadStarted] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+
+  const [downloadPhase, setDownloadPhase] = useState<DownloadPhase>('idle');
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [downloadedBytes, setDownloadedBytes] = useState<number>(0);
+  const [totalBytes, setTotalBytes] = useState<number>(0);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [lastSavedFileInfo, setLastSavedFileInfo] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const revokeTimerRef = useRef<number | null>(null);
 
   const isEmbeddedApk =
     typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local';
 
-  useEffect(() => {
-    if (isEmbeddedApk) return;
-    const controller = new AbortController();
-    setChecking(true);
-    fetch('/api/apk-status', { cache: 'no-store', signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ApkStatusResponse | null) => {
+  const downloadApiUrl = apkStatus?.downloadUrl || '/api/download/apk';
+  const directApkUrl = apkStatus?.directUrl || '/download/DRIVE-OS.apk';
+
+  const checkApkStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      if (isEmbeddedApk) return;
+      setChecking(true);
+      setStatusError(null);
+      try {
+        const res = await fetch('/api/apk-status', {
+          cache: 'no-store',
+          signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as ApkStatusResponse;
         setApkStatus(data);
-        setStatusError(null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
+        if (!data.verified) {
           setStatusError(
             lang === 'ar'
-              ? 'تعذر التحقق من حالة الملف حالياً. يمكنك إعادة المحاولة.'
-              : 'Could not check APK status right now.',
+              ? 'ملف DRIVE-OS.apk غير متوفر حالياً على الخادم أو لم يجتز فحص السلامة. يرجى المحاولة مجدداً بعد قليل.'
+              : 'DRIVE-OS.apk is currently unavailable or failed server integrity verification.',
           );
         }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setChecking(false);
-      });
-    return () => controller.abort();
-  }, [isEmbeddedApk, lang]);
+      } catch {
+        if (!signal?.aborted) {
+          setStatusError(
+            lang === 'ar'
+              ? 'تعذر التحقق من حالة الملف حالياً. تحقق من اتصال الإنترنت وأعد المحاولة.'
+              : 'Could not verify APK status right now. Check your connection and try again.',
+          );
+        }
+      } finally {
+        if (!signal?.aborted) setChecking(false);
+      }
+    },
+    [isEmbeddedApk, lang],
+  );
 
-  const handleDirectDownload = () => {
-    setStatusError(null);
-    setDownloadStarted(true);
-    const link = document.createElement('a');
-    link.href = '/api/download/apk';
-    link.setAttribute('download', 'DRIVE-OS.apk');
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  useEffect(() => {
+    const controller = new AbortController();
+    void checkApkStatus(controller.signal);
+    return () => {
+      controller.abort();
+      downloadAbortRef.current?.abort();
+      if (revokeTimerRef.current !== null) {
+        window.clearTimeout(revokeTimerRef.current);
+      }
+    };
+  }, [checkApkStatus]);
+
+  const cancelDownload = () => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDownloadPhase('idle');
+    setProgressPct(0);
+    setDownloadedBytes(0);
+  };
+
+  const handleDirectDownload = async () => {
+    if (downloadPhase === 'starting' || downloadPhase === 'downloading') return;
+
+    setDownloadError(null);
+    setLastSavedFileInfo(null);
+    setProgressPct(0);
+    setDownloadedBytes(0);
+    setDownloadPhase('starting');
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+
+    try {
+      const response = await fetch(downloadApiUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        let serverReason = '';
+        try {
+          const errJson = (await response.json()) as { error?: string };
+          if (errJson?.error) serverReason = errJson.error;
+        } catch {
+          // ignore non-JSON error body
+        }
+        if (response.status === 404) {
+          throw new Error(
+            lang === 'ar'
+              ? 'ملف DRIVE-OS.apk غير موجود على الخادم حالياً (HTTP 404). اضغط «إعادة المحاولة» أو أبلغ الدعم.'
+              : 'DRIVE-OS.apk was not found on the server (HTTP 404).',
+          );
+        }
+        if (response.status === 429) {
+          throw new Error(
+            lang === 'ar'
+              ? 'تم إرسال طلبات تحميل كثيرة خلال دقيقة واحدة. انتظر لحظة ثم أعد المحاولة.'
+              : 'Too many download requests. Please wait a moment and retry.',
+          );
+        }
+        throw new Error(
+          lang === 'ar'
+            ? `فشل بدء التحميل (رمز الخادم ${response.status})${serverReason ? `: ${serverReason}` : ''}`
+            : `Download failed (HTTP ${response.status})${serverReason ? `: ${serverReason}` : ''}`,
+        );
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (
+        contentType.includes('text/html') ||
+        contentType.includes('application/json') ||
+        contentType.includes('application/zip')
+      ) {
+        throw new Error(
+          lang === 'ar'
+            ? `استجابة غير صالحة من الخادم (${contentType}) وليست ملف APK. لم يكتمل التحميل.`
+            : `Unexpected content type from server (${contentType}). Expected an Android APK.`,
+        );
+      }
+
+      // If browser does not support ReadableStream, fall back cleanly to native anchor download
+      if (!response.body) {
+        const fallback = document.createElement('a');
+        fallback.href = directApkUrl;
+        fallback.setAttribute('download', 'DRIVE-OS.apk');
+        document.body.appendChild(fallback);
+        fallback.click();
+        fallback.remove();
+        setDownloadPhase('completed');
+        setLastSavedFileInfo(
+          lang === 'ar'
+            ? 'تم توجيه الطلب إلى مدير التنزيلات في المتصفح لتحميل DRIVE-OS.apk مباشرة.'
+            : 'Handed off DRIVE-OS.apk directly to your browser download manager.',
+        );
+        return;
+      }
+
+      const headerLen = Number(response.headers.get('content-length') || 0);
+      const expectedTotal =
+        Number.isFinite(headerLen) && headerLen > 0
+          ? headerLen
+          : apkStatus?.sizeBytes || 0;
+      setTotalBytes(expectedTotal);
+      setDownloadPhase('downloading');
+
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        chunks.push(value);
+        received += value.byteLength;
+        setDownloadedBytes(received);
+        if (expectedTotal > 0) {
+          setProgressPct(Math.min(99, Math.round((received / expectedTotal) * 100)));
+        }
+      }
+
+      if (received < 1024) {
+        throw new Error(
+          lang === 'ar'
+            ? 'تم استلام ملف فارغ أو غير مكتمل من الخادم. يرجى إعادة المحاولة.'
+            : 'Received an empty or incomplete file from the server.',
+        );
+      }
+
+      if (headerLen > 0 && received !== headerLen) {
+        throw new Error(
+          lang === 'ar'
+            ? `انقطع التحميل قبل الاكتمال (${formatMb(received)} من ${formatMb(headerLen)}). أعد المحاولة.`
+            : `Download interrupted (${formatMb(received)} of ${formatMb(headerLen)}). Please retry.`,
+        );
+      }
+
+      // Assemble and verify real APK/ZIP signature bytes before triggering save
+      const merged = new Uint8Array(received);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+
+      if (!hasValidApkZipMagic(merged)) {
+        throw new Error(
+          lang === 'ar'
+            ? 'الملف المستلم ليس حزمة APK صالحة (ترويسة الملف تالفة). يرجى إعادة المحاولة.'
+            : 'Downloaded file does not have a valid APK signature.',
+        );
+      }
+
+      const blob = new Blob([merged], {
+        type: 'application/vnd.android.package-archive',
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = 'DRIVE-OS.apk';
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      if (revokeTimerRef.current !== null) {
+        window.clearTimeout(revokeTimerRef.current);
+      }
+      revokeTimerRef.current = window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 60_000);
+
+      setProgressPct(100);
+      setDownloadPhase('completed');
+      setLastSavedFileInfo(
+        lang === 'ar'
+          ? `اكتمل تحميل DRIVE-OS.apk (${formatMb(received)}) بنجاح. افتح الملف من إشعار التنزيل أو مجلد التنزيلات لتثبيته.`
+          : `DRIVE-OS.apk (${formatMb(received)}) downloaded successfully. Open it from Downloads to install.`,
+      );
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setDownloadPhase('idle');
+        return;
+      }
+      setDownloadPhase('error');
+      setDownloadError(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر الاتصال بالخادم لإتمام التحميل. تحقق من الإنترنت وأعد المحاولة.'
+            : 'Could not reach the server to complete download. Check your network and retry.',
+      );
+      void checkApkStatus();
+    } finally {
+      downloadAbortRef.current = null;
+    }
   };
 
   const installSteps = [
@@ -129,8 +365,8 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       step: '01',
       titleAr: 'التحميل المجاني المباشر لملف DRIVE-OS.apk',
       titleEn: 'Direct Free Download of DRIVE-OS.apk',
-      bodyAr: 'اضغط على زر «تحميل DRIVE OS APK مجاناً» ليبدأ تنزيل الملف مباشرة في المتصفح بدون حساب وبدون ملفات مضغوطة.',
-      bodyEn: 'Tap the free download button to stream DRIVE-OS.apk directly in your browser without any account or ZIP file.',
+      bodyAr: 'اضغط على زر «تحميل DRIVE OS» ليبدأ تنزيل الملف مباشرة مع مؤشر التقدم دون حساب وبدون ملفات مضغوطة.',
+      bodyEn: 'Tap the download button to stream DRIVE-OS.apk directly with live progress and no account or ZIP archive.',
     },
     {
       step: '02',
@@ -154,6 +390,8 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       bodyEn: 'Open the app and grant location permission for accurate GPS speed, city detection, weather, and prayer times.',
     },
   ];
+
+  const isBusy = downloadPhase === 'starting' || downloadPhase === 'downloading';
 
   return (
     <div className="space-y-8 pb-16">
@@ -275,31 +513,141 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
             ) : (
               <div className="space-y-4">
                 {statusError && (
-                  <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 p-3 text-xs text-amber-100">
-                    {statusError}
+                  <div className="rounded-xl bg-red-500/12 border border-red-500/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-100">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={16} className="shrink-0 mt-0.5 text-red-300" />
+                      <span>{statusError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void checkApkStatus()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold shrink-0"
+                    >
+                      <RefreshCw size={13} />
+                      <span>{lang === 'ar' ? 'إعادة التحقق' : 'Recheck'}</span>
+                    </button>
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={checking || (apkStatus !== null && !apkStatus.verified)}
-                  onClick={handleDirectDownload}
-                  className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 disabled:opacity-50 w-full sm:w-auto"
-                  style={{ backgroundColor: config.accentColor }}
-                >
-                  {checking ? <Loader2 size={18} className="animate-spin" /> : <Download size={20} />}
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleDirectDownload()}
+                    className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 active:scale-[0.99] disabled:opacity-75 w-full sm:w-auto cursor-pointer"
+                    style={{ backgroundColor: config.accentColor }}
+                  >
+                    {isBusy || checking ? (
+                      <Loader2 size={19} className="animate-spin" />
+                    ) : (
+                      <Download size={20} />
+                    )}
+                    <span>
+                      {downloadPhase === 'starting'
+                        ? lang === 'ar'
+                          ? 'جارٍ بدء التحميل...'
+                          : 'Starting download...'
+                        : downloadPhase === 'downloading'
+                          ? lang === 'ar'
+                            ? `جارٍ التحميل... ${progressPct}%`
+                            : `Downloading... ${progressPct}%`
+                          : downloadPhase === 'error'
+                            ? lang === 'ar'
+                              ? 'إعادة محاولة تحميل DRIVE OS'
+                              : 'Retry DRIVE OS Download'
+                            : lang === 'ar'
+                              ? 'تحميل DRIVE OS'
+                              : 'Download DRIVE OS'}
+                    </span>
+                  </button>
+
+                  {isBusy && (
+                    <button
+                      type="button"
+                      onClick={cancelDownload}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-3.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-zinc-200"
+                    >
+                      <X size={15} />
+                      <span>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Live Download Progress Bar */}
+                {isBusy && (
+                  <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-zinc-300 font-display-num">
+                      <span>{lang === 'ar' ? 'تقدم تنزيل DRIVE-OS.apk' : 'Downloading DRIVE-OS.apk'}</span>
+                      <span dir="ltr">
+                        {formatMb(downloadedBytes)}
+                        {totalBytes > 0 ? ` / ${formatMb(totalBytes)} (${progressPct}%)` : ''}
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-150"
+                        style={{
+                          width: `${totalBytes > 0 ? Math.max(4, progressPct) : 35}%`,
+                          backgroundColor: config.accentColor,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Real Verified Completion Message */}
+                {downloadPhase === 'completed' && lastSavedFileInfo && (
+                  <div
+                    role="status"
+                    className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 p-3.5 flex items-start gap-2.5 text-xs text-emerald-100 leading-relaxed"
+                  >
+                    <CheckCircle2 size={17} className="shrink-0 mt-0.5 text-emerald-300" />
+                    <span>{lastSavedFileInfo}</span>
+                  </div>
+                )}
+
+                {/* Real Error Message + Retry */}
+                {downloadPhase === 'error' && downloadError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-red-500/12 border border-red-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-100"
+                  >
+                    <div className="flex items-start gap-2.5 leading-relaxed">
+                      <AlertCircle size={17} className="shrink-0 mt-0.5 text-red-300" />
+                      <span>{downloadError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDirectDownload()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-500/25 hover:bg-red-500/35 border border-red-400/30 text-white font-semibold shrink-0"
+                    >
+                      <RefreshCw size={14} />
+                      <span>{lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Native Direct Anchor Fallback for Android Chrome / Head-Unit DownloadManager */}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 pt-1">
                   <span>
-                    {lang === 'ar' ? 'تحميل DRIVE OS APK مجاناً' : 'Download DRIVE-OS.apk Free'}
-                  </span>
-                </button>
-
-                {downloadStarted && (
-                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-3.5 text-xs text-emerald-100">
                     {lang === 'ar'
-                      ? 'بدأ تنزيل ملف DRIVE-OS.apk مباشرة في المتصفح. بعد اكتماله اضغط عليه للتثبيت.'
-                      : 'Direct download of DRIVE-OS.apk started. Tap the completed file to install.'}
-                  </div>
-                )}
+                      ? 'إذا لم يبدأ الحفظ تلقائياً على شاشة السيارة:'
+                      : 'If auto-save does not start on your head unit:'}
+                  </span>
+                  <a
+                    href={directApkUrl}
+                    download="DRIVE-OS.apk"
+                    className="inline-flex items-center gap-1 font-semibold underline underline-offset-4 hover:opacity-85 transition-opacity"
+                    style={{ color: config.accentColor }}
+                  >
+                    <ExternalLink size={13} />
+                    <span>
+                      {lang === 'ar'
+                        ? 'رابط التحميل المباشر (DRIVE-OS.apk)'
+                        : 'Direct APK Link (DRIVE-OS.apk)'}
+                    </span>
+                  </a>
+                </div>
 
                 {apkStatus?.sha256 && (
                   <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3.5 text-[11px] text-zinc-400 space-y-1">

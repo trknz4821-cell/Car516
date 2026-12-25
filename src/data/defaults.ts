@@ -226,15 +226,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-1-4-0',
-  version: '1.4.0',
-  releaseDate: '2026-12-24',
+  id: 'release-2-0-0',
+  version: '2.0.0',
+  releaseDate: '2026-12-25',
   fileSizeLabel: 'جاري التحقق...',
   minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
-  apkDownloadUrl: '/download/DRIVE-OS.apk',
+  apkDownloadUrl: '/api/download/apk',
   notesAr:
-    'إصدار DRIVE-OS.apk v1.4.0: إعادة تنظيم الشاشة الرئيسية بالكامل بدون صورة السيارة لاستغلال المساحة للتطبيقات الكبيرة، راديو إنترنت مباشر بمحطات سعودية وعربية وإسلامية وعالمية موثقة مع قراءة البيانات الوصفية، قسم مستقل لأذكار الصباح والمساء مع عداد تكرار محفوظ يومياً، زر دعاء السفر البارز مع تكبير الخط، وتحسين عرض مواقيت الصلاة والعداد التنازلي الكبير.',
+    'إصدار DRIVE-OS.apk v2.0.0: مجاني بالكامل بدون اشتراكات أو دفع أو تسجيل دخول بـ Gmail، محرك تحديد موقع GPS أصلي عالي الدقة يدمج GPS والشبكة مع عرض الدقة بالمتر ورفض المواقع القديمة وتحديث المدينة والطقس ومواقيت الصلاة تلقائياً عند الانتقال، وتحسينات جذرية لمنع التعليق والشاشة الرمادية وتقليل استهلاك البطارية والذاكرة.',
   notesEn:
-    'DRIVE-OS.apk v1.4.0: redesigned single-screen cockpit removing the car showcase to prioritize large app icons, live verified FM/internet radio (Saudi, Quran, News, Arab & World) with ICY metadata reading, dedicated Morning & Evening Adhkar with persistent counters, prominent Travel Dua with font zoom, and enhanced prayer countdown.',
+    'DRIVE-OS.apk v2.0.0: 100% free with zero subscriptions, payments, or Gmail login. Native high-accuracy Android LocationManager GPS + network fusion with meter accuracy display, stale-fix rejection, and automatic city/weather/prayer updates on travel. Major stability overhaul preventing freezes, blank screens, and duplicate network requests.',
   isBinaryAvailable: true,
 };

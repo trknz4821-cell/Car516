@@ -1,15 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Battery,
   BookOpenCheck,
   CarFront,
-  CloudSun,
   Compass,
+  MapPin,
   EyeOff,
+  ExternalLink,
   Grid2x2,
-  Loader2,
   Maximize2,
   Minimize2,
   Moon,
@@ -20,29 +21,33 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Star,
   Sun,
   Tv,
-  Volume2,
   Wifi,
   WifiOff,
   Wrench,
 } from 'lucide-react';
 import {
+  CityOption,
   AppView,
   DhikrEntry,
   DriveDesignConfig,
   WeatherData,
 } from '../../types/driveos';
 import {
+  applyLivePrayerTimings,
   calculatePrayerTimes,
   formatGregorianDate,
   formatHijriDate,
-  getNextPrayer,
+  getNextPrayerFromList,
+  LivePrayerTimings,
 } from '../../utils/prayerTimes';
+import { formatHourLabel, isWeatherStale } from '../../utils/weatherLogic';
 import {
   AdhkarTimeType,
   EVENING_ADHKAR,
@@ -53,18 +58,33 @@ import {
   getSectionStats,
   hydrateProgress,
 } from '../../utils/adhkarProgress';
+import {
+  EMPTY_FM_STATE,
+  formatFmFrequency,
+  NativeFmHardwareState,
+  NativeFmRadioApp,
+  SavedFmFavorite,
+  upsertSavedFmFavorite,
+} from '../../utils/nativeFmRadio';
 import { persistGet, persistSet } from '../../utils/storage';
-import { useRadioPlayer } from '../../hooks/useRadioPlayer';
 import { AppIcon } from '../icons/AppIcon';
 import { TravelDuaModal } from './TravelDuaModal';
 import { AdhkarCounterModal } from './AdhkarCounterModal';
-import { RadioModal } from './RadioModal';
+import { NativeFmRadioModal } from './NativeFmRadioModal';
+import { WeatherIcon } from './WeatherIcon';
+import { CitySearchModal } from './CitySearchModal';
+import { WeatherDetailsModal } from './WeatherDetailsModal';
+import { GpsLocationState } from '../../hooks/useGpsLocation';
+import { getGpsStatusMeta } from '../../utils/gpsEngine';
 
 interface LiveCockpitScreenProps {
   config: DriveDesignConfig;
   adhkarLibrary: DhikrEntry[];
   weather: WeatherData | null;
   weatherLoading: boolean;
+  weatherError?: string | null;
+  livePrayerTimings?: LivePrayerTimings | null;
+  gpsState?: GpsLocationState;
   onRefreshWeather: () => void;
   fullscreenMode?: boolean;
   onExitFullscreen?: () => void;
@@ -76,6 +96,8 @@ interface LiveCockpitScreenProps {
 }
 
 const STORAGE_TIMED_ADHKAR_PROGRESS = 'driveos_timed_adhkar_progress_v1';
+const STORAGE_NATIVE_FM_FAVORITES = 'driveos_native_fm_favorites_v1';
+const STORAGE_NATIVE_FM_LAST_ID = 'driveos_native_fm_last_id_v1';
 
 interface NativeAppEntry {
   name: string;
@@ -89,6 +111,10 @@ interface DriveOsNativeApi {
   openExternalUrl?: (target: string) => boolean;
   isLocationEnabled?: () => boolean;
   openLocationSettings?: () => void;
+  discoverNativeFmRadios?: () => string;
+  launchNativeFmRadio?: (pkg?: string) => boolean;
+  sendFmCommand?: (cmd: string) => boolean;
+  getFmRadioState?: () => string;
 }
 
 function getNative(): DriveOsNativeApi | undefined {
@@ -100,6 +126,9 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   config,
   weather,
   weatherLoading,
+  weatherError = null,
+  livePrayerTimings = null,
+  gpsState,
   onRefreshWeather,
   fullscreenMode = false,
   onExitFullscreen,
@@ -112,16 +141,15 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   const lang = config.language;
   const is12h = config.clockFormat === '12h';
   const [now, setNow] = useState(() => new Date());
-  const [speedKmh, setSpeedKmh] = useState<number | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<
-    'idle' | 'searching' | 'active' | 'lost' | 'denied' | 'disabled' | 'unavailable'
-  >('idle');
+  const [gpsRationaleOpen, setGpsRationaleOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
   const [duaOpen, setDuaOpen] = useState(false);
   const [radioOpen, setRadioOpen] = useState(false);
+  const [cityModalOpen, setCityModalOpen] = useState(false);
+  const [weatherModalOpen, setWeatherModalOpen] = useState(false);
   const [adhkarModal, setAdhkarModal] = useState<AdhkarTimeType | null>(null);
   const [appsTab, setAppsTab] = useState<'all' | 'favorites' | 'device'>('all');
   const [editingApps, setEditingApps] = useState(false);
@@ -145,27 +173,159 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
     [timedProgress],
   );
 
-  // Real Live FM / Internet Radio player
-  const radio = useRadioPlayer(isOnline);
-
-  // Load real installed Android apps WITH their real launcher icons when inside APK
-  useEffect(() => {
-    const bridge = getNative();
-    if (!bridge?.getInstalledApps) return;
+  // Real Native Offline OEM FM Radio integration (zero internet stream replacement, zero fake stations)
+  const [detectedFmApps, setDetectedFmApps] = useState<NativeFmRadioApp[]>([]);
+  const [fmHardwareState, setFmHardwareState] = useState<NativeFmHardwareState>(EMPTY_FM_STATE);
+  const [fmCommandFeedback, setFmCommandFeedback] = useState<string | null>(null);
+  const [fmFavorites, setFmFavorites] = useState<SavedFmFavorite[]>(() => {
     try {
-      const parsed = JSON.parse(bridge.getInstalledApps() || '[]');
-      if (Array.isArray(parsed)) {
-        setNativeInstalledApps(
-          parsed.filter(
-            (item): item is NativeAppEntry =>
-              Boolean(item && typeof item.name === 'string' && typeof item.packageName === 'string'),
-          ),
-        );
+      const raw = persistGet(STORAGE_NATIVE_FM_FAVORITES);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as SavedFmFavorite[];
       }
     } catch {
-      // ignore malformed JSON
+      // ignore corrupted cache
     }
+    return [];
+  });
+  const [fmLastSelectedId, setFmLastSelectedId] = useState<string | null>(() =>
+    persistGet(STORAGE_NATIVE_FM_LAST_ID),
+  );
+
+  const hasNativeFmBridge = Boolean(
+    getNative()?.discoverNativeFmRadios || getNative()?.launchNativeFmRadio,
+  );
+
+  // Load real installed Android apps + discover real OEM FM radio apps when inside APK
+  useEffect(() => {
+    const bridge = getNative();
+    if (bridge?.getInstalledApps) {
+      try {
+        const parsed = JSON.parse(bridge.getInstalledApps() || '[]');
+        if (Array.isArray(parsed)) {
+          setNativeInstalledApps(
+            parsed.filter(
+              (item): item is NativeAppEntry =>
+                Boolean(item && typeof item.name === 'string' && typeof item.packageName === 'string'),
+            ),
+          );
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+    if (bridge?.discoverNativeFmRadios) {
+      try {
+        const parsed = JSON.parse(bridge.discoverNativeFmRadios() || '[]');
+        if (Array.isArray(parsed)) {
+          setDetectedFmApps(
+            parsed.filter(
+              (item): item is NativeFmRadioApp =>
+                Boolean(item && typeof item.name === 'string' && typeof item.packageName === 'string'),
+            ),
+          );
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+    if (bridge?.getFmRadioState) {
+      const pollFm = () => {
+        try {
+          const parsed = JSON.parse(bridge.getFmRadioState!() || 'null');
+          if (parsed && typeof parsed === 'object') {
+            setFmHardwareState({
+              ...EMPTY_FM_STATE,
+              ...parsed,
+            });
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      };
+      pollFm();
+      const id = window.setInterval(pollFm, 4000);
+      return () => window.clearInterval(id);
+    }
+    return undefined;
   }, []);
+
+  const handleOpenNativeFmApp = (pkg?: string) => {
+    setFmCommandFeedback(null);
+    const bridge = getNative();
+    const targetPkg = pkg || detectedFmApps[0]?.packageName;
+    if (bridge?.launchNativeFmRadio) {
+      const ok = bridge.launchNativeFmRadio(targetPkg || '');
+      if (!ok) {
+        setFmCommandFeedback(
+          lang === 'ar'
+            ? 'تعذّر فتح تطبيق الراديو الأصلي تلقائياً. تأكد من وجوده في قائمة التطبيقات المثبتة أو أضف اسم الحزمة.'
+            : 'Could not launch the OEM FM radio app automatically.',
+        );
+      }
+      return;
+    }
+    if (targetPkg && bridge?.launchPackage && bridge.launchPackage(targetPkg)) {
+      return;
+    }
+    setFmCommandFeedback(
+      lang === 'ar'
+        ? 'يتطلب فتح راديو FM الأصلي تشغيل DRIVE-OS.apk على شاشة السيارة المزودة بمستقبل FM حقيقي.'
+        : 'Opening the native OEM FM radio requires running DRIVE-OS.apk on a head unit with an FM tuner.',
+    );
+  };
+
+  const handleSendFmCommand = (cmd: 'toggle' | 'next' | 'prev' | 'scan') => {
+    setFmCommandFeedback(null);
+    const bridge = getNative();
+    if (!bridge?.sendFmCommand) {
+      setFmCommandFeedback(
+        lang === 'ar'
+          ? 'أوامر التحكم المباشر بمستقبل FM متاحة داخل تطبيق DRIVE-OS.apk على الشاشة المتوافقة.'
+          : 'Direct FM tuner commands require DRIVE-OS.apk on a compatible head unit.',
+      );
+      return;
+    }
+    const ok = bridge.sendFmCommand(cmd);
+    if (!ok) {
+      setFmCommandFeedback(
+        lang === 'ar'
+          ? 'الشركة المصنعة للشاشة لا تستجيب لهذا الأمر المباشر. يمكنك فتح تطبيق الراديو الأصلي واستخدامه مباشرة.'
+          : 'This head unit did not accept direct FM command dispatch. Open the native FM app directly.',
+      );
+    }
+  };
+
+  const handleAddFmFavorite = (freqMhz: number, name: string, logoUrl?: string) => {
+    const next = upsertSavedFmFavorite(fmFavorites, freqMhz, name, logoUrl);
+    setFmFavorites(next);
+    persistSet(STORAGE_NATIVE_FM_FAVORITES, JSON.stringify(next));
+    const added = next.find((f) => f.frequencyMhz === Number(freqMhz.toFixed(1)));
+    if (added) {
+      setFmLastSelectedId(added.id);
+      persistSet(STORAGE_NATIVE_FM_LAST_ID, added.id);
+    }
+  };
+
+  const handleRemoveFmFavorite = (id: string) => {
+    const next = fmFavorites.filter((f) => f.id !== id);
+    setFmFavorites(next);
+    persistSet(STORAGE_NATIVE_FM_FAVORITES, JSON.stringify(next));
+    if (fmLastSelectedId === id) {
+      setFmLastSelectedId(null);
+    }
+  };
+
+  const handleSelectFmFavorite = (fav: SavedFmFavorite) => {
+    setFmLastSelectedId(fav.id);
+    persistSet(STORAGE_NATIVE_FM_LAST_ID, fav.id);
+    setFmCommandFeedback(
+      lang === 'ar'
+        ? `تم تحديد ${fav.name} (${formatFmFrequency(fav.frequencyMhz)}). افتح الراديو الأصلي لضبط التردد إن لم تدعم الشاشة الضبط الخارجي.`
+        : `Selected ${fav.name} (${formatFmFrequency(fav.frequencyMhz)}). Open OEM FM app if direct tuning is restricted.`,
+    );
+  };
 
   // Brief splash dismissal
   useEffect(() => {
@@ -192,106 +352,85 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
     };
   }, []);
 
-  // Battery API when exposed
+  // Battery API when exposed (with proper cleanup to avoid memory leaks)
   useEffect(() => {
     const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{ level: number; addEventListener: (e: string, fn: () => void) => void }>;
+      getBattery?: () => Promise<{
+        level: number;
+        addEventListener: (e: string, fn: () => void) => void;
+        removeEventListener: (e: string, fn: () => void) => void;
+      }>;
     };
-    if (!nav.getBattery) return;
+    if (!nav.getBattery) return undefined;
+    let active = true;
+    let batteryRef: {
+      level: number;
+      addEventListener: (e: string, fn: () => void) => void;
+      removeEventListener: (e: string, fn: () => void) => void;
+    } | null = null;
+    const onLevelChange = () => {
+      if (active && batteryRef) {
+        setBatteryLevel(Math.round(batteryRef.level * 100));
+      }
+    };
     nav
       .getBattery()
       .then((bat) => {
+        if (!active) return;
+        batteryRef = bat;
         setBatteryLevel(Math.round(bat.level * 100));
-        bat.addEventListener('levelchange', () => setBatteryLevel(Math.round(bat.level * 100)));
+        bat.addEventListener('levelchange', onLevelChange);
       })
       .catch(() => {});
+    return () => {
+      active = false;
+      batteryRef?.removeEventListener('levelchange', onLevelChange);
+    };
   }, []);
 
-  // Persistent Real GPS Speed Watcher
-  const watchIdRef = useRef<number | null>(null);
-  const stopGpsWatch = (persistOff = false) => {
-    if (watchIdRef.current !== null && 'geolocation' in navigator) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
-    setSpeedKmh(null);
-    setGpsStatus('idle');
-    if (persistOff) {
-      onUpdateConfig?.((prev) => ({ ...prev, gpsEnabled: false, updatedAt: new Date().toISOString() }));
-    }
-  };
+  // Unified high-accuracy GPS state (single watcher managed by App.tsx; no duplicate background requests!)
+  const gpsStatus = gpsState ? gpsState.status : 'idle';
+  const speedKmh = gpsState ? gpsState.speedKmh : null;
+  const gpsAccuracyM = gpsState ? gpsState.accuracyM : null;
 
-  const startGpsWatch = (persistOn = true) => {
-    const bridge = getNative();
-    if (bridge?.isLocationEnabled && !bridge.isLocationEnabled()) {
-      setGpsStatus('disabled');
-      if (persistOn) {
-        onUpdateConfig?.((prev) => ({ ...prev, gpsEnabled: true, updatedAt: new Date().toISOString() }));
-      }
-      return;
-    }
-    if (!('geolocation' in navigator)) {
-      setGpsStatus('unavailable');
-      return;
-    }
-    if (persistOn) {
-      onUpdateConfig?.((prev) => ({ ...prev, gpsEnabled: true, updatedAt: new Date().toISOString() }));
-    }
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-    }
-    setGpsStatus('searching');
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        setGpsStatus('active');
-        if (typeof pos.coords.speed === 'number' && !Number.isNaN(pos.coords.speed)) {
-          setSpeedKmh(pos.coords.speed * 3.6);
-        } else {
-          setSpeedKmh(0);
-        }
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsStatus('denied');
-        } else if (err.code === err.POSITION_UNAVAILABLE) {
-          setGpsStatus('lost');
-        } else {
-          setGpsStatus('searching');
-        }
-      },
-      { enableHighAccuracy: true, maximumAge: 1500, timeout: 15000 },
-    );
+  const enableGpsAfterRationale = () => {
+    setGpsRationaleOpen(false);
+    onUpdateConfig?.((prev) => ({
+      ...prev,
+      gpsEnabled: true,
+      prayer: { ...prev.prayer, useGps: true },
+      updatedAt: new Date().toISOString(),
+    }));
+    gpsState?.start();
   };
-
-  useEffect(() => {
-    if (config.gpsEnabled && watchIdRef.current === null) {
-      startGpsWatch(false);
-    } else if (!config.gpsEnabled && watchIdRef.current !== null) {
-      stopGpsWatch(false);
-    }
-    return () => {
-      if (watchIdRef.current !== null && 'geolocation' in navigator) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.gpsEnabled]);
 
   const handleGpsButtonClick = () => {
     const bridge = getNative();
+    if ((gpsStatus === 'disabled' || gpsStatus === 'denied') && gpsState?.openSystemSettings) {
+      gpsState.openSystemSettings();
+      return;
+    }
     if (gpsStatus === 'disabled' && bridge?.openLocationSettings) {
       bridge.openLocationSettings();
       return;
     }
     if (config.gpsEnabled && (gpsStatus === 'active' || gpsStatus === 'searching')) {
-      stopGpsWatch(true);
-    } else {
-      startGpsWatch(true);
+      onUpdateConfig?.((prev) => ({
+        ...prev,
+        gpsEnabled: false,
+        updatedAt: new Date().toISOString(),
+      }));
+      gpsState?.stop();
+      return;
     }
+    if (!config.gpsEnabled) {
+      setGpsRationaleOpen(true);
+      return;
+    }
+    gpsState?.start();
   };
 
-  // Real astronomical prayer times (works 100% offline!)
+  // Real prayer times: live AlAdhan Umm Al-Qura when synced for current city/date, instant offline astronomical fallback
   const prayerOptions = useMemo(
     () => ({
       latitude: config.prayer.latitude,
@@ -303,11 +442,48 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
     }),
     [config.prayer],
   );
-  const dailyPrayers = useMemo(
+  const todayCoordKey = `${config.prayer.latitude.toFixed(2)},${config.prayer.longitude.toFixed(2)}`;
+  const todayDateKey = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`;
+  const matchingLivePrayer =
+    livePrayerTimings &&
+    livePrayerTimings.coordKey === todayCoordKey &&
+    livePrayerTimings.dateKey === todayDateKey &&
+    livePrayerTimings.method === config.prayer.method &&
+    livePrayerTimings.asrSchool === config.prayer.asrSchool
+      ? livePrayerTimings
+      : null;
+
+  const fallbackDailyPrayers = useMemo(
     () => calculatePrayerTimes({ ...prayerOptions, date: now }),
     [prayerOptions, now.getDate(), now.getMonth(), now.getFullYear()],
   );
-  const nextPrayer = useMemo(() => getNextPrayer(now, prayerOptions), [now, prayerOptions]);
+  const { list: dailyPrayers, usingLive: usingLivePrayers } = useMemo(
+    () => applyLivePrayerTimings(fallbackDailyPrayers, matchingLivePrayer, now, config.prayer.offsets),
+    [fallbackDailyPrayers, matchingLivePrayer, now.getDate(), now.getMonth(), now.getFullYear(), config.prayer.offsets],
+  );
+  const nextPrayer = useMemo(
+    () => getNextPrayerFromList(now, dailyPrayers, prayerOptions),
+    [now, dailyPrayers, prayerOptions],
+  );
+
+  const handleSelectCity = (city: CityOption, isGps = false) => {
+    onUpdateConfig?.((prev) => ({
+      ...prev,
+      prayer: {
+        ...prev.prayer,
+        useGps: isGps,
+        cityId: city.id,
+        manualCityName: lang === 'ar' ? city.nameAr : city.nameEn,
+        latitude: city.latitude,
+        longitude: city.longitude,
+        timezoneOffsetHours: city.timezoneOffsetHours,
+      },
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
+  const isWeatherNowRaining = weather?.rainState === 'now';
+  const isWeatherDataStale = weather ? weather.isFallback || isWeatherStale(weather.fetchedAt) : false;
 
   // Native launch helper
   const launchApp = (url?: string, packageName?: string) => {
@@ -381,22 +557,24 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         ? 'text-[95%]'
         : '';
 
-  const gpsShortBadge =
-    gpsStatus === 'active'
-      ? { color: '#10B981', text: lang === 'ar' ? 'GPS يعمل' : 'GPS Active' }
-      : gpsStatus === 'searching'
-        ? { color: '#F59E0B', text: lang === 'ar' ? 'GPS بحث' : 'GPS Searching' }
-        : gpsStatus === 'disabled'
-          ? { color: '#EF4444', text: lang === 'ar' ? 'GPS مغلق' : 'GPS Off' }
-          : gpsStatus === 'lost'
-            ? { color: '#EF4444', text: lang === 'ar' ? 'انقطع GPS' : 'GPS Lost' }
-            : gpsStatus === 'denied'
-              ? { color: '#EF4444', text: lang === 'ar' ? 'بلا إذن GPS' : 'GPS Denied' }
-              : { color: '#64748B', text: lang === 'ar' ? 'GPS متوقف' : 'GPS Idle' };
+  const gpsMeta = getGpsStatusMeta(gpsStatus, gpsAccuracyM, lang);
+  const gpsShortBadge = {
+    color: gpsMeta.color,
+    text: gpsMeta.shortLabel,
+  };
 
-  const radioIsPlaying = radio.playState === 'playing';
-  const radioIsLoading = radio.playState === 'loading';
-  const activeMeta = radio.liveMeta?.streamTitle || radio.liveMeta?.stationName || '';
+  const lastSavedFmFav = fmFavorites.find((f) => f.id === fmLastSelectedId) || null;
+  const fmDisplayFreq =
+    fmHardwareState.frequencyMhz !== null
+      ? formatFmFrequency(fmHardwareState.frequencyMhz)
+      : lastSavedFmFav
+        ? formatFmFrequency(lastSavedFmFav.frequencyMhz)
+        : '—';
+  const fmDisplayTitle =
+    fmHardwareState.rdsStationName ||
+    lastSavedFmFav?.name ||
+    detectedFmApps[0]?.name ||
+    (lang === 'ar' ? 'راديو FM الأصلي' : 'Native FM Radio');
   const showTravelDuaBtn = config.travelDua.enabled && config.travelDua.showButtonOnHome;
 
   return (
@@ -428,9 +606,12 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         }}
       />
 
-      {/* Brief Branded Splash Overlay */}
+      {/* Brief Non-Blocking Branded Splash Overlay (tap to dismiss immediately) */}
       {showSplash && (
-        <div className="absolute inset-0 z-50 bg-[#040507] flex flex-col items-center justify-center gap-3">
+        <div
+          onClick={() => setShowSplash(false)}
+          className="absolute inset-0 z-50 bg-[#040507] flex flex-col items-center justify-center gap-3 cursor-pointer"
+        >
           <div
             className="w-14 h-1 rounded-full"
             style={{ backgroundColor: config.accentColor, boxShadow: `0 0 18px ${config.accentColor}` }}
@@ -443,6 +624,65 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           </div>
           <div className="text-sm text-zinc-400">
             {config.splashSubtitle || (lang === 'ar' ? 'تجربة قيادة ذكية' : 'Smart Cockpit OS')}
+          </div>
+        </div>
+      )}
+
+      {/* Clear Location Permission Rationale Dialog */}
+      {gpsRationaleOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setGpsRationaleOpen(false)}
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={lang === 'ar' ? 'إذن تحديد الموقع GPS' : 'GPS Location Permission'}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#0B0F17] border border-white/15 p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-3">
+              <span
+                className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: `${config.accentColor}33` }}
+              >
+                <Compass size={22} style={{ color: config.accentColor }} />
+              </span>
+              <div>
+                <h2 className="text-lg font-extrabold text-white">
+                  {lang === 'ar' ? 'تفعيل تحديد الموقع بدقة عالية' : 'Enable High-Accuracy GPS'}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  {lang === 'ar' ? 'يُستخدم محلياً داخل سيارتك فقط' : 'Used locally for cockpit telemetry'}
+                </p>
+              </div>
+            </div>
+            <p className="text-sm text-zinc-200 leading-relaxed">
+              {lang === 'ar'
+                ? 'يحتاج DRIVE OS إلى صلاحية الموقع لعرض السرعة الحقيقية، وتحديد مدينتك بدقة، وحساب مواقيت الصلاة والطقس وفق إحداثيات موقعك الفعلية وتحديثها تلقائياً عند السفر.'
+                : 'DRIVE OS uses device location to display real GPS speed, detect your city accurately, and update prayer times and weather automatically as you travel.'}
+            </p>
+            <div className="flex items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={enableGpsAfterRationale}
+                className="flex-1 py-3 rounded-2xl text-sm font-bold text-white"
+                style={{ backgroundColor: config.accentColor }}
+              >
+                {lang === 'ar' ? 'تفعيل والسماح بالوصول' : 'Enable GPS'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGpsRationaleOpen(false);
+                  setCityModalOpen(true);
+                }}
+                className="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-zinc-200"
+              >
+                {lang === 'ar' ? 'اختيار يدوي' : 'Manual City'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -601,11 +841,23 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         {/* Prayer Times & Oversized Next Prayer Countdown (8/12) */}
         <div className="lg:col-span-9 cockpit-pod rounded-3xl px-4 md:px-5 py-3 flex flex-col justify-between gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-baseline gap-3 min-w-0">
-              <div className="text-xs font-semibold text-zinc-400">
-                {lang === 'ar' ? 'الصلاة القادمة' : 'Next Prayer'} · {config.prayer.manualCityName}
-                {!isOnline && (
-                  <span className="text-amber-300 ms-1.5">
+            <div className="flex flex-wrap items-baseline gap-2.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400">
+                <span>{lang === 'ar' ? 'الصلاة القادمة' : 'Next Prayer'}</span>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig && setCityModalOpen(true)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.06] border border-white/10 text-zinc-100 transition-colors ${
+                    onUpdateConfig ? 'hover:bg-white/[0.14] cursor-pointer' : 'cursor-default'
+                  }`}
+                  title={lang === 'ar' ? 'اضغط لتغيير المدينة' : 'Tap to change city'}
+                >
+                  <MapPin size={11} style={{ color: config.accentColor }} />
+                  <span className="truncate max-w-[140px]">{config.prayer.manualCityName}</span>
+                </button>
+                {!usingLivePrayers && (
+                  <span className="text-[10.5px] text-amber-300/90">
                     ({lang === 'ar' ? 'حساب محلي' : 'offline'})
                   </span>
                 )}
@@ -672,37 +924,121 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
 
         {/* Weather + Live GPS Speed Compact Column (3/12) */}
         <div className="lg:col-span-3 flex flex-row lg:flex-col gap-2">
-          {/* Weather */}
+          {/* Hyper-local Weather & Rain Pod (rain drops animate ONLY during actual observed precipitation!) */}
           <button
             type="button"
-            onClick={onRefreshWeather}
-            className="flex-1 cockpit-pod rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-white/[0.07] transition-colors text-start"
+            onClick={() => setWeatherModalOpen(true)}
+            className={`relative overflow-hidden flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 transition-colors text-start border ${
+              weather?.weatherAlert?.level === 'warning'
+                ? 'border-rose-400/50 hover:bg-rose-500/15'
+                : isWeatherNowRaining
+                  ? 'border-sky-400/45 hover:bg-sky-500/15'
+                  : 'border-white/[0.06] hover:bg-white/[0.07]'
+            }`}
+            style={
+              isWeatherNowRaining
+                ? {
+                    background:
+                      'linear-gradient(135deg, rgba(14,165,233,0.18) 0%, rgba(10,16,28,0.92) 78%)',
+                  }
+                : weather?.rainState === 'expected'
+                  ? {
+                      background:
+                        'linear-gradient(135deg, rgba(99,102,241,0.14) 0%, rgba(10,14,24,0.92) 78%)',
+                    }
+                  : undefined
+            }
           >
-            <div className="min-w-0">
+            {/* Subtle CSS rain effect strictly when real rain is observed NOW */}
+            {isWeatherNowRaining && (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+                {[8, 22, 37, 52, 68, 84].map((leftPct, i) => (
+                  <span
+                    key={leftPct}
+                    className="weather-rain-drop"
+                    style={{
+                      left: `${leftPct}%`,
+                      animationDelay: `${i * 0.28}s`,
+                      animationDuration: `${1.05 + (i % 3) * 0.22}s`,
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="relative z-10 min-w-0 flex-1">
               <div className="flex items-baseline gap-1.5">
-                <span className="font-display-num text-2xl md:text-3xl font-bold text-white leading-none">
+                <span className="font-display-num text-2xl md:text-3xl font-extrabold text-white leading-none" dir="ltr">
                   {weather ? `${Math.round(weather.temperatureC)}°` : '—'}
                 </span>
-                <span className="text-xs font-semibold text-zinc-200 truncate">
+                <span className="text-xs font-bold text-zinc-100 truncate">
                   {config.prayer.manualCityName}
                 </span>
+                {weather?.weatherAlert && (
+                  <AlertTriangle
+                    size={12}
+                    className={`shrink-0 ${
+                      weather.weatherAlert.level === 'warning' ? 'text-rose-400' : 'text-amber-300'
+                    }`}
+                  />
+                )}
               </div>
-              <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                {weatherLoading
-                  ? lang === 'ar'
-                    ? 'تحديث الطقس...'
-                    : 'Updating...'
-                  : weather
-                    ? `${lang === 'ar' ? weather.conditionAr : weather.conditionEn}${
-                        weather.isFallback ? (lang === 'ar' ? ' (محفوظ)' : ' (cached)') : ''
-                      }`
-                    : lang === 'ar'
-                      ? 'الطقس غير متوفر'
-                      : 'Unavailable'}
+
+              <div className="text-[11px] mt-0.5 truncate flex items-center gap-1">
+                {weatherLoading ? (
+                  <span className="text-zinc-400">
+                    {lang === 'ar' ? 'تحديث الطقس...' : 'Updating...'}
+                  </span>
+                ) : weather ? (
+                  <>
+                    <span className={isWeatherNowRaining ? 'text-sky-200 font-bold' : 'text-zinc-300'}>
+                      {isWeatherNowRaining
+                        ? lang === 'ar'
+                          ? 'أمطار الآن'
+                          : 'Rain now'
+                        : lang === 'ar'
+                          ? weather.conditionAr
+                          : weather.conditionEn}
+                    </span>
+                    {!isWeatherNowRaining && weather.rainState === 'expected' && (
+                      <span className="text-indigo-300 font-semibold">
+                        ·{' '}
+                        {lang === 'ar'
+                          ? `مطر ${formatHourLabel(weather.expectedRainTimeIso || '')}`
+                          : `Rain ${formatHourLabel(weather.expectedRainTimeIso || '')}`}
+                      </span>
+                    )}
+                    {isWeatherDataStale && (
+                      <span className="text-amber-300 font-medium">
+                        {lang === 'ar' ? '(محفوظ)' : '(stale)'}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-zinc-500">
+                    {weatherError
+                      ? lang === 'ar'
+                        ? 'تعذر التحديث'
+                        : 'Unavailable'
+                      : lang === 'ar'
+                        ? 'اضغط للتفاصيل'
+                        : 'Tap details'}
+                  </span>
+                )}
               </div>
             </div>
-            <div className="flex flex-col items-center gap-1 shrink-0">
-              <CloudSun size={22} style={{ color: config.accentColor }} />
+
+            <div className="relative z-10 flex flex-col items-center gap-1 shrink-0">
+              {weather ? (
+                <WeatherIcon
+                  conditionCode={weather.conditionCode}
+                  isDay={weather.isDay}
+                  size={24}
+                  accentColor={config.accentColor}
+                />
+              ) : (
+                <WeatherIcon conditionCode={2} isDay size={24} accentColor={config.accentColor} />
+              )}
               <RefreshCw size={10} className={`text-zinc-500 ${weatherLoading ? 'animate-spin' : ''}`} />
             </div>
           </button>
@@ -949,25 +1285,28 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           aria-label={lang === 'ar' ? 'الراديو والأذكار ودعاء السفر' : 'Radio, adhkar and travel dua'}
           className="lg:col-span-5 flex flex-col gap-2.5 min-h-0"
         >
-          {/* 1. LIVE FM / INTERNET RADIO CARD */}
+          {/* 1. NATIVE OFFLINE OEM FM RADIO CARD */}
           <div className="cockpit-pod rounded-3xl p-3.5 flex-1 min-h-[192px] flex flex-col justify-between gap-2">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   className="w-12 h-12 rounded-2xl flex items-center justify-center overflow-hidden shrink-0 border border-white/15"
                   style={{
-                    backgroundColor: `${radio.currentStation.badgeColor}2A`,
-                    color: radio.currentStation.badgeColor,
+                    backgroundColor: `${config.accentColor}26`,
+                    color: config.accentColor,
                   }}
                 >
-                  {radio.currentStation.logoUrl ? (
+                  {lastSavedFmFav?.logoUrl ? (
                     <img
-                      src={radio.currentStation.logoUrl}
-                      alt={radio.currentStation.nameAr}
+                      src={lastSavedFmFav.logoUrl}
+                      alt={lastSavedFmFav.name}
                       className="w-full h-full object-cover"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
+                    />
+                  ) : detectedFmApps[0]?.iconDataUrl ? (
+                    <img
+                      src={detectedFmApps[0].iconDataUrl}
+                      alt={detectedFmApps[0].name}
+                      className="w-full h-full object-cover"
                     />
                   ) : (
                     <Radio size={24} />
@@ -976,31 +1315,33 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                      {lang === 'ar' ? 'راديو مباشر · FM / إنترنت' : 'LIVE RADIO'}
+                      {lang === 'ar' ? 'راديو FM الأصلي · بدون إنترنت' : 'NATIVE OEM FM · OFFLINE'}
                     </span>
-                    {!isOnline && (
-                      <span className="text-[10px] font-semibold text-amber-300">
-                        ({lang === 'ar' ? 'غير متصل' : 'Offline'})
-                      </span>
-                    )}
                   </div>
-                  <h2 className="text-base md:text-lg font-extrabold text-white truncate leading-tight mt-0.5">
-                    {lang === 'ar' ? radio.currentStation.nameAr : radio.currentStation.nameEn}
-                  </h2>
-                  <div className="text-[11.5px] text-zinc-300 truncate mt-0.5">
-                    {radio.errorMessageAr && isOnline
-                      ? lang === 'ar'
-                        ? radio.errorMessageAr
-                        : radio.errorMessageEn
-                      : !isOnline
-                        ? lang === 'ar'
-                          ? 'راديو الإنترنت يحتاج اتصالاً بالإنترنت'
-                          : 'Internet connection required'
-                        : activeMeta
-                          ? activeMeta
+                  <div className="flex items-baseline gap-2.5 mt-0.5 min-w-0">
+                    <h2 className="text-base md:text-lg font-extrabold text-white truncate leading-tight">
+                      {fmDisplayTitle}
+                    </h2>
+                    <span
+                      className="font-display-num text-base font-extrabold shrink-0"
+                      dir="ltr"
+                      style={{ color: config.accentColor }}
+                    >
+                      {fmDisplayFreq}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                    {fmHardwareState.rdsStationName
+                      ? `RDS: ${fmHardwareState.rdsStationName}`
+                      : detectedFmApps[0]
+                        ? `${lang === 'ar' ? 'تم اكتشاف:' : 'Detected:'} ${detectedFmApps[0].packageName}`
+                        : hasNativeFmBridge
+                          ? lang === 'ar'
+                            ? 'لم يُكتشف تطبيق FM معروف تلقائياً'
+                            : 'No known OEM FM package found'
                           : lang === 'ar'
-                            ? radio.currentStation.descriptionAr
-                            : radio.currentStation.descriptionEn}
+                            ? 'يعمل مع مستقبل FM الحقيقي داخل APK'
+                            : 'Connects to real FM tuner inside APK'}
                   </div>
                 </div>
               </div>
@@ -1011,26 +1352,20 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-xs font-bold text-white shrink-0"
               >
                 <Radio size={13} style={{ color: config.accentColor }} />
-                <span>{lang === 'ar' ? 'المحطات' : 'Stations'}</span>
+                <span>{lang === 'ar' ? 'التحكم' : 'Manage'}</span>
               </button>
             </div>
 
-            {/* Quick Favorite Stations Strip */}
-            <div className="grid grid-cols-2 gap-1.5">
-              {(() => {
-                const favList = radio.stations.filter((s) => radio.favoriteIds.includes(s.id));
-                const quickStations = [
-                  ...favList,
-                  ...radio.stations.filter((s) => !radio.favoriteIds.includes(s.id)),
-                ].slice(0, 4);
-                return quickStations.map((st) => {
-                  const isActive = st.id === radio.currentStation.id;
-                  const isFav = radio.favoriteIds.includes(st.id);
+            {/* Real User-Saved Local FM Favorites Strip (Zero Fake Frequencies) */}
+            {fmFavorites.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {fmFavorites.slice(0, 4).map((fav) => {
+                  const isActive = fav.id === fmLastSelectedId;
                   return (
                     <button
-                      key={st.id}
+                      key={fav.id}
                       type="button"
-                      onClick={() => radio.playStation(st)}
+                      onClick={() => handleSelectFmFavorite(fav)}
                       className={`px-2.5 py-1.5 rounded-xl border text-start flex items-center gap-2 transition-colors min-w-0 ${
                         isActive
                           ? 'bg-white/[0.13] border-white/25 text-white'
@@ -1038,26 +1373,39 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                       }`}
                       style={isActive ? { borderColor: `${config.accentColor}99` } : undefined}
                     >
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: st.badgeColor }}
-                      />
-                      <span className="text-[11px] font-semibold truncate flex-1">
-                        {lang === 'ar' ? st.nameAr : st.nameEn}
+                      <Star size={11} className="fill-amber-400 text-amber-400 shrink-0" />
+                      <span className="text-[11px] font-semibold truncate flex-1">{fav.name}</span>
+                      <span className="font-display-num text-[10.5px] text-zinc-400 shrink-0" dir="ltr">
+                        {fav.frequencyMhz.toFixed(1)}
                       </span>
-                      {isFav && <Star size={10} className="fill-amber-400 text-amber-400 shrink-0" />}
                     </button>
                   );
-                });
-              })()}
-            </div>
+                })}
+              </div>
+            ) : (
+              <div className="rounded-xl bg-white/[0.025] border border-dashed border-white/10 px-3 py-2 text-[11px] text-zinc-400 flex items-center justify-between gap-2">
+                <span>
+                  {lang === 'ar'
+                    ? 'لا توجد ترددات FM محفوظة بعد (بدون ترددات وهمية).'
+                    : 'No saved FM frequencies yet (zero fake presets).'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRadioOpen(true)}
+                  className="text-xs font-semibold shrink-0 hover:underline"
+                  style={{ color: config.accentColor }}
+                >
+                  {lang === 'ar' ? '+ إضافة تردد' : '+ Add'}
+                </button>
+              </div>
+            )}
 
-            {/* Radio Playback Controls */}
+            {/* Native FM Hardware Controls */}
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]" dir="ltr">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => radio.stepStation(-1)}
+                  onClick={() => handleSendFmCommand('prev')}
                   aria-label={lang === 'ar' ? 'المحطة السابقة' : 'Previous station'}
                   className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-white"
                 >
@@ -1065,66 +1413,42 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={radio.togglePlay}
-                  aria-label={
-                    radioIsPlaying
-                      ? lang === 'ar'
-                        ? 'إيقاف الراديو'
-                        : 'Stop radio'
-                      : lang === 'ar'
-                        ? 'تشغيل الراديو'
-                        : 'Play radio'
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold text-white"
+                  onClick={() => handleSendFmCommand('toggle')}
+                  aria-label={lang === 'ar' ? 'تشغيل / إيقاف FM' : 'Play / Pause FM'}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white"
                   style={{ backgroundColor: config.accentColor }}
                 >
-                  {radioIsLoading ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : radioIsPlaying ? (
-                    <Pause size={15} />
-                  ) : (
-                    <Play size={15} />
-                  )}
-                  <span>
-                    {radioIsLoading
-                      ? lang === 'ar'
-                        ? 'اتصال'
-                        : 'Loading'
-                      : radioIsPlaying
-                        ? lang === 'ar'
-                          ? 'إيقاف'
-                          : 'Stop'
-                        : lang === 'ar'
-                          ? 'تشغيل'
-                          : 'Play'}
-                  </span>
+                  {fmHardwareState.playing ? <Pause size={14} /> : <Play size={14} />}
+                  <span>{fmHardwareState.playing ? (lang === 'ar' ? 'إيقاف' : 'Stop') : lang === 'ar' ? 'تشغيل' : 'Play'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => radio.stepStation(1)}
+                  onClick={() => handleSendFmCommand('next')}
                   aria-label={lang === 'ar' ? 'المحطة التالية' : 'Next station'}
                   className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-white"
                 >
                   <SkipForward size={15} />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendFmCommand('scan')}
+                  title={lang === 'ar' ? 'بحث تلقائي' : 'Seek'}
+                  aria-label={lang === 'ar' ? 'بحث تلقائي' : 'Seek'}
+                  className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200"
+                >
+                  <Search size={14} />
+                </button>
               </div>
 
-              <label className="flex items-center gap-1.5 text-zinc-300">
-                <Volume2 size={14} />
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={radio.volume}
-                  onChange={(e) => radio.setVolume(Number(e.target.value))}
-                  aria-label={lang === 'ar' ? 'مستوى صوت الراديو' : 'Radio volume'}
-                  className="w-20 accent-blue-500"
-                />
-                <span className="font-display-num text-[11px] font-semibold w-8 text-end">
-                  {Math.round(radio.volume * 100)}%
-                </span>
-              </label>
+              <button
+                type="button"
+                onClick={() => handleOpenNativeFmApp(detectedFmApps[0]?.packageName)}
+                dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/85 hover:bg-emerald-500 text-[11px] font-bold text-white shrink-0"
+              >
+                <ExternalLink size={13} />
+                <span>{lang === 'ar' ? 'فتح الراديو الأصلي' : 'Open FM App'}</span>
+              </button>
             </div>
           </div>
 
@@ -1236,25 +1560,22 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
       </div>
 
       {/* Modals */}
-      <RadioModal
+      <NativeFmRadioModal
         open={radioOpen}
         onClose={() => setRadioOpen(false)}
         lang={lang}
         accentColor={config.accentColor}
-        isOnline={isOnline}
-        stations={radio.stations}
-        currentStation={radio.currentStation}
-        playState={radio.playState}
-        errorMessageAr={radio.errorMessageAr}
-        errorMessageEn={radio.errorMessageEn}
-        liveMeta={radio.liveMeta}
-        favoriteIds={radio.favoriteIds}
-        volume={radio.volume}
-        onVolumeChange={radio.setVolume}
-        onToggleFavorite={radio.toggleFavorite}
-        onPlayStation={radio.playStation}
-        onTogglePlay={radio.togglePlay}
-        onStepStation={radio.stepStation}
+        hasNativeBridge={hasNativeFmBridge}
+        detectedApps={detectedFmApps}
+        hardwareState={fmHardwareState}
+        favorites={fmFavorites}
+        lastSelectedId={fmLastSelectedId}
+        commandFeedback={fmCommandFeedback}
+        onOpenNativeApp={handleOpenNativeFmApp}
+        onSendFmCommand={handleSendFmCommand}
+        onAddFavorite={handleAddFmFavorite}
+        onRemoveFavorite={handleRemoveFmFavorite}
+        onSelectFavorite={handleSelectFmFavorite}
       />
 
       <AdhkarCounterModal
@@ -1273,6 +1594,38 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         lang={lang}
         autoReadAloud={config.travelDua.autoReadAloud}
         accentColor={config.accentColor}
+      />
+
+      <CitySearchModal
+        open={cityModalOpen}
+        onClose={() => setCityModalOpen(false)}
+        lang={lang}
+        accentColor={config.accentColor}
+        currentCityId={config.prayer.cityId}
+        currentCityName={config.prayer.manualCityName}
+        onSelectCity={handleSelectCity}
+      />
+
+      <WeatherDetailsModal
+        open={weatherModalOpen}
+        onClose={() => setWeatherModalOpen(false)}
+        lang={lang}
+        accentColor={config.accentColor}
+        cityName={config.prayer.manualCityName}
+        latitude={config.prayer.latitude}
+        longitude={config.prayer.longitude}
+        weather={weather}
+        weatherLoading={weatherLoading}
+        weatherError={weatherError}
+        onRefresh={onRefreshWeather}
+        onChangeCity={() => {
+          setWeatherModalOpen(false);
+          if (onUpdateConfig) {
+            setCityModalOpen(true);
+          } else {
+            onOpenSettings?.();
+          }
+        }}
       />
     </div>
   );

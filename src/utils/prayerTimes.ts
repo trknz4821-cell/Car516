@@ -280,6 +280,94 @@ export function getNextPrayer(
   };
 }
 
+export interface LivePrayerTimings {
+  source: string;
+  methodName?: string;
+  timezone?: string;
+  dateKey: string;
+  coordKey: string;
+  method: PrayerMethodId;
+  asrSchool: AsrSchool;
+  timings: Record<PrayerNameKey, string>;
+  fetchedAt: string;
+}
+
+function parseHhMmToMinutes(value: string | undefined): number | null {
+  if (!value) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(value.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
+export function applyLivePrayerTimings(
+  fallbackList: CalculatedPrayerTime[],
+  live: LivePrayerTimings | null | undefined,
+  date: Date,
+  offsets?: Partial<PrayerOffsets>,
+): { list: CalculatedPrayerTime[]; usingLive: boolean } {
+  if (!live || !live.timings) return { list: fallbackList, usingLive: false };
+  const merged = fallbackList.map((entry) => {
+    const baseMin = parseHhMmToMinutes(live.timings[entry.key]);
+    if (baseMin === null) return entry;
+    const manualOffset = offsets?.[entry.key] ?? 0;
+    const wrappedMinutes = ((Math.round(baseMin + manualOffset) % 1440) + 1440) % 1440;
+    const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    d.setHours(Math.floor(wrappedMinutes / 60), wrappedMinutes % 60, 0, 0);
+    return {
+      ...entry,
+      minutesSinceMidnight: wrappedMinutes,
+      formatted24: formatMinutesTo24(wrappedMinutes),
+      formatted12Ar: formatMinutesTo12(wrappedMinutes, 'ar'),
+      formatted12En: formatMinutesTo12(wrappedMinutes, 'en'),
+      dateObj: d,
+    };
+  });
+  return { list: merged, usingLive: true };
+}
+
+export function getNextPrayerFromList(
+  now: Date,
+  todayList: CalculatedPrayerTime[],
+  options: {
+    latitude: number;
+    longitude: number;
+    timezoneOffsetHours: number;
+    method: PrayerMethodId;
+    asrSchool: AsrSchool;
+    offsets?: Partial<PrayerOffsets>;
+  },
+): NextPrayerInfo {
+  const nowMs = now.getTime();
+  const obligatory = todayList.filter((p) => p.key !== 'sunrise');
+  const nextToday = obligatory.find((p) => p.dateObj.getTime() > nowMs);
+
+  if (nextToday) {
+    const remainingSeconds = Math.max(0, Math.floor((nextToday.dateObj.getTime() - nowMs) / 1000));
+    return {
+      prayer: nextToday,
+      isTomorrow: false,
+      remainingSeconds,
+      countdown: formatCountdown(remainingSeconds),
+    };
+  }
+
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const tomorrowList = calculatePrayerTimes({ ...options, date: tomorrow });
+  const fajrTomorrow = tomorrowList[0];
+  const remainingSeconds = Math.max(0, Math.floor((fajrTomorrow.dateObj.getTime() - nowMs) / 1000));
+  return {
+    prayer: fajrTomorrow,
+    isTomorrow: true,
+    remainingSeconds,
+    countdown: formatCountdown(remainingSeconds),
+  };
+}
+
 export function formatHijriDate(date: Date, lang: 'ar' | 'en'): string {
   try {
     const locale = lang === 'ar' ? 'ar-SA-u-ca-islamic-umalqura' : 'en-US-u-ca-islamic-umalqura';

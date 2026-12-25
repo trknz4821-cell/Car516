@@ -9,6 +9,7 @@ import {
   Gauge,
   Grid2x2,
   LocateFixed,
+  MapPin,
   Plus,
   RotateCcw,
   Star,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   AsrSchool,
+  CityOption,
   DhikrCategory,
   DriveDesignConfig,
   PrayerMethodId,
@@ -24,11 +26,16 @@ import { CITIES } from '../../data/cities';
 import { DHIKR_CATEGORIES } from '../../data/adhkar';
 import { CAR_ASSETS, CAR_BRANDS, CAR_MODELS } from '../../data/cars';
 import { PRAYER_METHODS } from '../../utils/prayerTimes';
+import { findNearestCity } from '../../utils/weatherLogic';
 import { persistRemove } from '../../utils/storage';
 import { AppIcon } from '../icons/AppIcon';
+import { CitySearchModal } from '../cockpit/CitySearchModal';
+import { GpsLocationState } from '../../hooks/useGpsLocation';
+import { getGpsStatusMeta } from '../../utils/gpsEngine';
 
 interface SettingsViewProps {
   config: DriveDesignConfig;
+  gpsState?: GpsLocationState;
   onUpdateConfig: (updater: (prev: DriveDesignConfig) => DriveDesignConfig) => void;
   onResetAllData: () => void;
 }
@@ -37,6 +44,7 @@ const ACCENT_OPTIONS = ['#3B82F6', '#D4AF37', '#10B981', '#EF4444', '#A855F7', '
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   config,
+  gpsState,
   onUpdateConfig,
   onResetAllData,
 }) => {
@@ -45,6 +53,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const [newAppName, setNewAppName] = useState('');
   const [newAppUrl, setNewAppUrl] = useState('');
+  const [cityModalOpen, setCityModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
     'display' | 'clock' | 'car' | 'apps' | 'gps' | 'prayer' | 'adhkar' | 'android'
   >('display');
@@ -65,49 +74,104 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       : undefined;
 
   const handleDetectGpsCity = () => {
-    if (nativeBridge?.isLocationEnabled && !nativeBridge.isLocationEnabled()) {
-      setGpsMessage(
-        lang === 'ar'
-          ? 'خدمة الموقع مغلقة في إعدادات Android. افتح إعدادات الموقع لتفعيلها.'
-          : 'Location is disabled in Android system settings.',
-      );
-      return;
-    }
-    if (!('geolocation' in navigator)) {
-      setGpsMessage(lang === 'ar' ? 'المتصفح لا يدعم تحديد الموقع.' : 'Geolocation unavailable.');
-      return;
-    }
-    setGpsMessage(lang === 'ar' ? 'جاري تحديد الموقع...' : 'Detecting location...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const tzOffset = -new Date().getTimezoneOffset() / 60;
+    if (gpsState) {
+      setGpsMessage(lang === 'ar' ? 'جارٍ تحديد الموقع بدقة عالية...' : 'Locating with high accuracy...');
+      gpsState.requestOneShot((city, fix) => {
+        const name = lang === 'ar' ? city.nameAr : city.nameEn;
         onUpdateConfig((prev) => ({
           ...prev,
           prayer: {
             ...prev.prayer,
             useGps: true,
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            timezoneOffsetHours: tzOffset,
-            manualCityName:
-              lang === 'ar'
-                ? `GPS (${pos.coords.latitude.toFixed(2)}, ${pos.coords.longitude.toFixed(2)})`
-                : `GPS (${pos.coords.latitude.toFixed(2)}, ${pos.coords.longitude.toFixed(2)})`,
+            cityId: city.id,
+            latitude: city.latitude,
+            longitude: city.longitude,
+            timezoneOffsetHours: city.timezoneOffsetHours,
+            manualCityName: name,
           },
+          updatedAt: new Date().toISOString(),
         }));
+        const accPart =
+          typeof fix.accuracyM === 'number' && Number.isFinite(fix.accuracyM)
+            ? lang === 'ar'
+              ? ` · الدقة ±${Math.round(fix.accuracyM)} م`
+              : ` · ±${Math.round(fix.accuracyM)} m`
+            : '';
         setGpsMessage(
           lang === 'ar'
-            ? 'تم تحديث وحفظ إحداثيات الصلاة والطقس بنجاح.'
-            : 'Saved GPS coordinates for prayer & weather.',
+            ? `تم تحديد الموقع: ${name} (${city.latitude.toFixed(4)}, ${city.longitude.toFixed(4)})${accPart}`
+            : `Location locked: ${name} (${city.latitude.toFixed(4)}, ${city.longitude.toFixed(4)})${accPart}`,
+        );
+      });
+      return;
+    }
+    if (nativeBridge?.isLocationEnabled && !nativeBridge.isLocationEnabled()) {
+      setGpsMessage(
+        lang === 'ar'
+          ? 'تعذر تحديد الموقع: خدمة الموقع مغلقة في إعدادات Android.'
+          : 'Location is disabled in Android system settings.',
+      );
+      return;
+    }
+    if (!('geolocation' in navigator)) {
+      setGpsMessage(lang === 'ar' ? 'تعذر تحديد الموقع: الجهاز لا يدعم GPS.' : 'Geolocation unavailable.');
+      return;
+    }
+    setGpsMessage(lang === 'ar' ? 'جارٍ تحديد الموقع...' : 'Locating...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lon = Number(pos.coords.longitude.toFixed(5));
+        const nearest = findNearestCity(lat, lon, CITIES);
+        const tzOffset =
+          nearest && nearest.city.countryEn === 'Saudi Arabia' && nearest.distanceKm <= 100
+            ? 3
+            : -new Date().getTimezoneOffset() / 60;
+        const resolvedName =
+          nearest && nearest.distanceKm <= 45
+            ? lang === 'ar'
+              ? nearest.city.nameAr
+              : nearest.city.nameEn
+            : nearest
+              ? lang === 'ar'
+                ? `${nearest.city.nameAr} (قريب)`
+                : `${nearest.city.nameEn} (Nearby)`
+              : lang === 'ar'
+                ? 'موقع GPS'
+                : 'GPS Location';
+        onUpdateConfig((prev) => ({
+          ...prev,
+          prayer: {
+            ...prev.prayer,
+            useGps: true,
+            cityId: nearest && nearest.distanceKm <= 45 ? nearest.city.id : `gps_${lat.toFixed(2)}_${lon.toFixed(2)}`,
+            latitude: lat,
+            longitude: lon,
+            timezoneOffsetHours: tzOffset,
+            manualCityName: resolvedName,
+          },
+          updatedAt: new Date().toISOString(),
+        }));
+        const accPart =
+          typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
+            ? lang === 'ar'
+              ? ` · الدقة ±${Math.round(pos.coords.accuracy)} م`
+              : ` · ±${Math.round(pos.coords.accuracy)} m`
+            : '';
+        setGpsMessage(
+          lang === 'ar'
+            ? `تم تحديث الموقع إلى ${resolvedName} (${lat.toFixed(4)}, ${lon.toFixed(4)})${accPart}`
+            : `Updated location to ${resolvedName} (${lat.toFixed(4)}, ${lon.toFixed(4)})${accPart}`,
         );
       },
       () => {
         setGpsMessage(
           lang === 'ar'
-            ? 'تعذر الحصول على الموقع. يرجى اختيار المدينة يدوياً أو منح الإذن.'
+            ? 'تعذر تحديد الموقع. يرجى اختيار المدينة يدوياً أو منح صلاحية الموقع.'
             : 'Location denied. Pick a city manually or allow permission.',
         );
       },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 14_000 },
     );
   };
 
@@ -701,6 +765,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </label>
 
+          {gpsState && (() => {
+            const meta = getGpsStatusMeta(gpsState.status, gpsState.accuracyM, lang);
+            return (
+              <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
+                  <span className="font-bold text-white">{meta.label}</span>
+                  {meta.refining && gpsState.status === 'active' && (
+                    <span className="text-amber-300">
+                      {lang === 'ar' ? '· جارٍ تحسين الدقة...' : '· Refining accuracy...'}
+                    </span>
+                  )}
+                </div>
+                {gpsState.fix && (
+                  <span className="font-display-num text-zinc-400" dir="ltr">
+                    {gpsState.fix.latitude.toFixed(5)}, {gpsState.fix.longitude.toFixed(5)}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -710,6 +796,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <LocateFixed size={14} />
               <span>{lang === 'ar' ? 'تحديث موقع الصلاة والطقس عبر GPS' : 'Update city from GPS'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCityModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+            >
+              <MapPin size={14} />
+              <span>{lang === 'ar' ? 'اختيار المدينة يدوياً' : 'Pick City Manually'}</span>
             </button>
             {nativeBridge?.openLocationSettings && (
               <button
@@ -756,33 +850,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
             <div className="space-y-1.5">
-              <label className="text-zinc-300 block">{lang === 'ar' ? 'المدينة' : 'City'}</label>
-              <select
-                value={config.prayer.cityId}
-                onChange={(e) => {
-                  const city = CITIES.find((c) => c.id === e.target.value);
-                  if (!city) return;
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    prayer: {
-                      ...prev.prayer,
-                      useGps: false,
-                      cityId: city.id,
-                      manualCityName: lang === 'ar' ? city.nameAr : city.nameEn,
-                      latitude: city.latitude,
-                      longitude: city.longitude,
-                      timezoneOffsetHours: city.timezoneOffsetHours,
-                    },
-                  }));
-                }}
-                className="w-full rounded-xl bg-[#0D1016] border border-white/12 px-3 py-2 text-white"
+              <label className="text-zinc-300 block">{lang === 'ar' ? 'المدينة (100+ مدينة سعودية)' : 'City (100+ Saudi cities)'}</label>
+              <button
+                type="button"
+                onClick={() => setCityModalOpen(true)}
+                className="w-full rounded-xl bg-[#0D1016] border border-white/15 hover:border-white/30 px-3 py-2 text-white flex items-center justify-between gap-2 text-start transition-colors"
               >
-                {CITIES.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {lang === 'ar' ? `${c.nameAr} — ${c.countryAr}` : `${c.nameEn} — ${c.countryEn}`}
-                  </option>
-                ))}
-              </select>
+                <span className="truncate font-semibold">{config.prayer.manualCityName}</span>
+                <MapPin size={14} style={{ color: config.accentColor }} className="shrink-0" />
+              </button>
+              <div className="font-display-num text-[10px] text-zinc-500" dir="ltr">
+                {config.prayer.latitude.toFixed(4)}, {config.prayer.longitude.toFixed(4)}
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -1112,6 +1191,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         </div>
       )}
+      <CitySearchModal
+        open={cityModalOpen}
+        onClose={() => setCityModalOpen(false)}
+        lang={lang}
+        accentColor={config.accentColor}
+        currentCityId={config.prayer.cityId}
+        currentCityName={config.prayer.manualCityName}
+        onSelectCity={(city: CityOption, isGps = false) =>
+          onUpdateConfig((prev) => ({
+            ...prev,
+            prayer: {
+              ...prev.prayer,
+              useGps: isGps,
+              cityId: city.id,
+              manualCityName: lang === 'ar' ? city.nameAr : city.nameEn,
+              latitude: city.latitude,
+              longitude: city.longitude,
+              timezoneOffsetHours: city.timezoneOffsetHours,
+            },
+            updatedAt: new Date().toISOString(),
+          }))
+        }
+      />
     </div>
   );
 };

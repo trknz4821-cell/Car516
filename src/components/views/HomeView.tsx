@@ -10,6 +10,7 @@ interface HomeViewProps {
   adhkarLibrary: DhikrEntry[];
   weather: WeatherData | null;
   weatherLoading: boolean;
+  weatherError?: string | null;
   onRefreshWeather: () => void;
   onNavigate: (view: AppView) => void;
   onApplyTheme: (theme: ThemePreset) => void;
@@ -21,6 +22,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   adhkarLibrary,
   weather,
   weatherLoading,
+  weatherError = null,
   onRefreshWeather,
   onNavigate,
   onApplyTheme,
@@ -89,7 +91,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl text-sm font-medium bg-white/[0.06] text-zinc-100 hover:text-white hover:bg-white/12 border border-white/10 transition-colors"
             >
               <Download size={17} />
-              <span>{lang === 'ar' ? 'تحميل التطبيق' : 'Download App'}</span>
+              <span>{lang === 'ar' ? 'تحميل التطبيق مجاناً · APK' : 'Download Free · APK'}</span>
             </button>
           </div>
         </div>
@@ -140,6 +142,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           adhkarLibrary={adhkarLibrary}
           weather={weather}
           weatherLoading={weatherLoading}
+          weatherError={weatherError}
           onRefreshWeather={onRefreshWeather}
           onOpenSettings={() => onNavigate('settings')}
           compactPreview

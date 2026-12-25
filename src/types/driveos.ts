@@ -254,20 +254,74 @@ export interface CityOption {
   id: string;
   nameAr: string;
   nameEn: string;
+  regionAr?: string;
+  regionEn?: string;
   countryAr: string;
   countryEn: string;
   latitude: number;
   longitude: number;
   timezoneOffsetHours: number;
+  aliases?: string[];
 }
 
-export interface WeatherData {
+export interface HourlyWeatherPoint {
+  timeIso: string;
+  label: string;
   temperatureC: number;
-  humidityPct: number;
-  windKmh: number;
+  rainProbabilityPct: number;
+  precipitationMm: number;
   conditionCode: number;
   conditionAr: string;
   conditionEn: string;
+  isDay: boolean;
+}
+
+export interface DailyWeatherPoint {
+  dateIso: string;
+  tempMaxC: number;
+  tempMinC: number;
+  rainProbabilityPct: number;
+  precipitationSumMm: number;
+  conditionCode: number;
+  conditionAr: string;
+  conditionEn: string;
+}
+
+export interface WeatherAlertInfo {
+  level: 'watch' | 'warning';
+  titleAr: string;
+  titleEn: string;
+  detailAr: string;
+  detailEn: string;
+}
+
+export type RainStatusKind = 'now' | 'expected' | 'none';
+export type RainSeverity = 'light' | 'moderate' | 'heavy' | 'storm';
+
+export interface WeatherData {
+  temperatureC: number;
+  apparentTemperatureC?: number;
+  humidityPct: number;
+  windKmh: number;
+  isDay?: boolean;
+  precipitationMm?: number;
+  rainMm?: number;
+  showersMm?: number;
+  conditionCode: number;
+  conditionAr: string;
+  conditionEn: string;
+  rainState: RainStatusKind;
+  rainSeverity?: RainSeverity;
+  expectedRainTimeIso?: string;
+  expectedRainProbabilityPct?: number;
+  expectedRainMm?: number;
+  weatherAlert?: WeatherAlertInfo | null;
+  hourly?: HourlyWeatherPoint[];
+  daily?: DailyWeatherPoint[];
+  latitude?: number;
+  longitude?: number;
+  timezone?: string;
+  source?: string;
   cityName: string;
   fetchedAt: string;
   isFallback: boolean;

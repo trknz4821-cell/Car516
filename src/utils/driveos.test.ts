@@ -277,3 +277,346 @@ test('Morning & Evening Adhkar progress increments, completes, persists per day,
   assert.equal(cleared.counts[item.id], undefined);
 });
 
+import {
+  classifyAccuracy,
+  formatAccuracyLabel,
+  getGpsStatusMeta,
+  GPS_CITY_CHANGE_THRESHOLD_KM,
+  GPS_MAX_FIX_AGE_MS,
+  isFixStale,
+  isValidCoordinate,
+  resolveCityFromGps,
+  shouldAcceptFix,
+  shouldUpdateLocationTarget,
+} from './gpsEngine';
+import {
+  formatFmFrequency,
+  isValidLogoUrl,
+  KNOWN_OEM_FM_PACKAGES,
+  parseFmFrequencyInput,
+  upsertSavedFmFavorite,
+} from './nativeFmRadio';
+
+test('gpsEngine rejects invalid and stale fixes and classifies meter accuracy accurately', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(isValidCoordinate(21.2703, 40.4158), true);
+  assert.equal(isValidCoordinate(0, 0), false);
+  assert.equal(isValidCoordinate(95, 40), false);
+  assert.equal(isValidCoordinate(Number.NaN, 40), false);
+
+  assert.equal(isFixStale(now - 5_000, now), false);
+  assert.equal(isFixStale(now - GPS_MAX_FIX_AGE_MS - 1, now), true);
+
+  assert.equal(classifyAccuracy(12), 'high');
+  assert.equal(classifyAccuracy(55), 'medium');
+  assert.equal(classifyAccuracy(150), 'low');
+  assert.equal(classifyAccuracy(null), 'unknown');
+
+  assert.equal(formatAccuracyLabel(14.7, 'ar'), '±15 م');
+  assert.equal(formatAccuracyLabel(14.7, 'en'), '±15 m');
+  assert.equal(formatAccuracyLabel(null, 'ar'), '');
+
+  const highMeta = getGpsStatusMeta('active', 12, 'ar');
+  assert.equal(highMeta.label, 'تم تحديد الموقع (±12 م)');
+  assert.equal(highMeta.refining, false);
+
+  const lowMeta = getGpsStatusMeta('active', 140, 'ar');
+  assert.equal(lowMeta.refining, true);
+  assert.equal(lowMeta.color, '#F59E0B');
+
+  const deniedMeta = getGpsStatusMeta('denied', null, 'ar');
+  assert.match(deniedMeta.label, /الإذن مرفوض/);
+
+  const disabledMeta = getGpsStatusMeta('disabled', null, 'ar');
+  assert.match(disabledMeta.label, /GPS مغلق/);
+});
+
+test('gpsEngine fuses fixes safely, prevents downgrades, and detects >=5km city travel', () => {
+  const now = 1_700_000_000_000;
+  const freshHigh = {
+    latitude: 21.2703,
+    longitude: 40.4158,
+    accuracyM: 12,
+    speedKmh: 65,
+    headingDeg: 180,
+    altitudeM: 1680,
+    provider: 'gps',
+    timestampMs: now - 2_000,
+  };
+  const freshCoarseNetwork = {
+    ...freshHigh,
+    accuracyM: 250,
+    provider: 'network',
+    timestampMs: now - 500,
+  };
+  const staleFix = {
+    ...freshHigh,
+    accuracyM: 8,
+    timestampMs: now - GPS_MAX_FIX_AGE_MS - 10_000,
+  };
+
+  assert.equal(shouldAcceptFix(null, freshHigh, now), true);
+  assert.equal(shouldAcceptFix(null, staleFix, now), false);
+  // Do not replace fresh 12m GPS fix with coarse 250m network fix
+  assert.equal(shouldAcceptFix(freshHigh, freshCoarseNetwork, now), false);
+  // Replace stale high-accuracy fix with fresh network fix
+  assert.equal(shouldAcceptFix(staleFix, freshCoarseNetwork, now), true);
+
+  assert.equal(shouldUpdateLocationTarget(null, null, freshHigh.latitude, freshHigh.longitude), true);
+  assert.equal(shouldUpdateLocationTarget(21.2703, 40.4158, 21.271, 40.416), false);
+  // Move > 5 km (Taif to Al Hada) triggers automatic update
+  assert.equal(GPS_CITY_CHANGE_THRESHOLD_KM, 5);
+  assert.equal(shouldUpdateLocationTarget(21.2703, 40.4158, 21.365, 40.285), true);
+
+  const resolvedHada = resolveCityFromGps(21.365, 40.285, CITIES);
+  assert.equal(resolvedHada.city.id, 'al-hada');
+  // Must preserve exact GPS coordinates rather than city centroid
+  assert.equal(resolvedHada.city.latitude, 21.365);
+  assert.equal(resolvedHada.city.longitude, 40.285);
+});
+
+test('native FM radio helpers validate real 87.5-108.0 MHz band and manage favorites without fakes', () => {
+  assert.ok(KNOWN_OEM_FM_PACKAGES.some((p) => p.packageName === 'com.syu.radio'));
+  assert.ok(KNOWN_OEM_FM_PACKAGES.some((p) => p.packageName === 'com.microntek.radio'));
+
+  assert.equal(parseFmFrequencyInput('99.0'), 99.0);
+  assert.equal(parseFmFrequencyInput('107.9 MHz'), 107.9);
+  assert.equal(parseFmFrequencyInput('87,5'), 87.5);
+  assert.equal(parseFmFrequencyInput('80.0'), null);
+  assert.equal(parseFmFrequencyInput('109.1'), null);
+  assert.equal(formatFmFrequency(null), '—');
+  assert.equal(formatFmFrequency(99), '99.0 MHz');
+
+  assert.equal(isValidLogoUrl('https://example.com/logo.png'), true);
+  assert.equal(isValidLogoUrl('http://insecure.com/logo.png'), false);
+  assert.equal(isValidLogoUrl('javascript:alert(1)'), false);
+  assert.equal(isValidLogoUrl(''), true);
+
+  let favs = upsertSavedFmFavorite([], 100.5, 'محطة محلية');
+  favs = upsertSavedFmFavorite(favs, 99.0, 'إذاعة القرآن الكريم');
+  assert.equal(favs.length, 2);
+  assert.equal(favs[0].frequencyMhz, 99.0);
+  // Upsert updates existing frequency in place
+  favs = upsertSavedFmFavorite(favs, 99.0, 'إذاعة القرآن', 'https://example.com/q.png');
+  assert.equal(favs.length, 2);
+  assert.equal(favs[0].name, 'إذاعة القرآن');
+  assert.equal(favs[0].logoUrl, 'https://example.com/q.png');
+});
+
+import { CITIES, SAUDI_REGIONS } from '../data/cities';
+import {
+  analyzeRainAndAlerts,
+  buildWeatherFromOpenMeteo,
+  findNearestCity,
+  isWeatherStale,
+  normalizeArabicSearch,
+  searchCities,
+} from './weatherLogic';
+import { applyLivePrayerTimings } from './prayerTimes';
+
+test('Saudi cities catalog covers all required cities and 13 regions with accurate coordinates', () => {
+  const saudiCities = CITIES.filter((c) => c.countryEn === 'Saudi Arabia');
+  assert.ok(saudiCities.length >= 90, `Expected 90+ Saudi cities, got ${saudiCities.length}`);
+  assert.ok(SAUDI_REGIONS.length >= 14);
+
+  const requiredNames = [
+    'الطائف',
+    'الهدا',
+    'الشفا',
+    'الباحة',
+    'أبها',
+    'تبوك',
+    'حائل',
+    'جازان',
+    'نجران',
+    'بريدة (القصيم)',
+    'الأحساء (الهفوف)',
+    'الجبيل',
+    'ينبع',
+    'مكة المكرمة',
+    'جدة',
+    'الرياض',
+  ];
+  for (const name of requiredNames) {
+    assert.ok(
+      saudiCities.some((c) => c.nameAr === name),
+      `Missing required Saudi city: ${name}`,
+    );
+  }
+
+  // Distinct coordinates for Taif, Al Hada, Al Shafa, Makkah, Jeddah, Riyadh
+  const byId = (id: string) => CITIES.find((c) => c.id === id)!;
+  assert.notEqual(byId('taif').latitude, byId('al-hada').latitude);
+  assert.notEqual(byId('al-hada').latitude, byId('al-shafa').latitude);
+  assert.notEqual(byId('makkah').longitude, byId('jeddah').longitude);
+});
+
+test('Arabic search normalization matches spelling variants naturally', () => {
+  assert.equal(normalizeArabicSearch('الطّائِف'), normalizeArabicSearch('الطائف'));
+  assert.equal(normalizeArabicSearch('جدة'), normalizeArabicSearch('جده'));
+  assert.equal(searchCities('طايف', CITIES)[0]?.id, 'taif');
+  assert.equal(searchCities('مكه', CITIES)[0]?.id, 'makkah');
+  assert.equal(searchCities('ابها', CITIES)[0]?.id, 'abha');
+  assert.equal(searchCities('الاحساء', CITIES)[0]?.id, 'al-ahsa');
+  assert.equal(searchCities('القصيم', CITIES)[0]?.id, 'buraidah');
+  assert.equal(searchCities('هدا', CITIES)[0]?.id, 'al-hada');
+  assert.equal(searchCities('شفا', CITIES)[0]?.id, 'al-shafa');
+});
+
+test('findNearestCity resolves Taif/Al Hada GPS coordinates accurately', () => {
+  const nearHada = findNearestCity(21.365, 40.285, CITIES)!;
+  assert.equal(nearHada.city.id, 'al-hada');
+  assert.ok(nearHada.distanceKm < 2);
+
+  const nearRiyadh = findNearestCity(24.71, 46.67, CITIES)!;
+  assert.equal(nearRiyadh.city.id, 'riyadh');
+});
+
+test('analyzeRainAndAlerts strictly differentiates rain now, expected rain, dry weather, and alerts', () => {
+  // Dry clear weather
+  const dry = analyzeRainAndAlerts({
+    conditionCode: 0,
+    precipitationMm: 0,
+    rainMm: 0,
+    showersMm: 0,
+    windKmh: 12,
+    hourly: [
+      {
+        timeIso: '2026-12-25T18:00',
+        label: '18:00',
+        temperatureC: 20,
+        rainProbabilityPct: 5,
+        precipitationMm: 0,
+        conditionCode: 0,
+        conditionAr: 'صحو',
+        conditionEn: 'Clear sky',
+        isDay: false,
+      },
+    ],
+  });
+  assert.equal(dry.rainState, 'none');
+  assert.equal(dry.weatherAlert, null);
+
+  // Expected rain in upcoming hour (NOT raining now!)
+  const expected = analyzeRainAndAlerts({
+    conditionCode: 2,
+    precipitationMm: 0,
+    rainMm: 0,
+    showersMm: 0,
+    windKmh: 18,
+    hourly: [
+      {
+        timeIso: '2026-12-25T19:00',
+        label: '19:00',
+        temperatureC: 16,
+        rainProbabilityPct: 65,
+        precipitationMm: 2.1,
+        conditionCode: 61,
+        conditionAr: 'أمطار خفيفة',
+        conditionEn: 'Light rain',
+        isDay: false,
+      },
+    ],
+  });
+  assert.equal(expected.rainState, 'expected');
+  assert.equal(expected.expectedRainTimeIso, '2026-12-25T19:00');
+  assert.equal(expected.expectedRainProbabilityPct, 65);
+  assert.equal(expected.expectedRainMm, 2.1);
+
+  // Observed thunderstorm right now triggers warning alert
+  const stormNow = analyzeRainAndAlerts({
+    conditionCode: 95,
+    precipitationMm: 6.4,
+    rainMm: 6.4,
+    showersMm: 0,
+    windKmh: 54,
+    hourly: [],
+  });
+  assert.equal(stormNow.rainState, 'now');
+  assert.equal(stormNow.rainSeverity, 'storm');
+  assert.equal(stormNow.weatherAlert?.level, 'warning');
+});
+
+test('buildWeatherFromOpenMeteo extracts current, future hourly, daily, and stale checks cleanly', () => {
+  const weather = buildWeatherFromOpenMeteo(
+    {
+      timezone: 'Asia/Riyadh',
+      current: {
+        time: '2026-12-25T12:00',
+        temperature_2m: 19.4,
+        apparent_temperature: 18.2,
+        relative_humidity_2m: 44,
+        is_day: 1,
+        precipitation: 0,
+        rain: 0,
+        showers: 0,
+        weather_code: 1,
+        wind_speed_10m: 15,
+      },
+      hourly: {
+        time: ['2026-12-25T12:00', '2026-12-25T13:00', '2026-12-25T14:00'],
+        temperature_2m: [19, 20, 21],
+        precipitation_probability: [0, 10, 40],
+        precipitation: [0, 0, 0.6],
+        weather_code: [1, 2, 80],
+        is_day: [1, 1, 1],
+      },
+      daily: {
+        time: ['2026-12-25'],
+        temperature_2m_max: [22],
+        temperature_2m_min: [11],
+        precipitation_probability_max: [40],
+        precipitation_sum: [0.6],
+        weather_code: [80],
+      },
+    },
+    'الطائف',
+    21.2703,
+    40.4158,
+  );
+  assert.equal(weather.temperatureC, 19.4);
+  assert.equal(weather.apparentTemperatureC, 18.2);
+  assert.equal(weather.rainState, 'expected');
+  assert.equal(weather.hourly?.length, 2); // strictly future hours after 12:00
+  assert.equal(weather.daily?.length, 1);
+
+  const nowMs = Date.parse('2026-12-25T12:00:00Z');
+  assert.equal(isWeatherStale('2026-12-25T11:45:00Z', nowMs, 30), false);
+  assert.equal(isWeatherStale('2026-12-25T11:00:00Z', nowMs, 30), true);
+});
+
+test('applyLivePrayerTimings overrides fallback times and honors manual offsets', () => {
+  const date = new Date(2026, 11, 25, 12, 0, 0);
+  const fallback = calculatePrayerTimes({
+    date,
+    latitude: 21.2703,
+    longitude: 40.4158,
+    timezoneOffsetHours: 3,
+    method: 'umm_al_qura',
+    asrSchool: 'shafi',
+  });
+  const merged = applyLivePrayerTimings(
+    fallback,
+    {
+      source: 'AlAdhan API',
+      dateKey: '25-12-2026',
+      coordKey: '21.27,40.42',
+      method: 'umm_al_qura',
+      asrSchool: 'shafi',
+      timings: {
+        fajr: '05:31',
+        sunrise: '06:51',
+        dhuhr: '12:18',
+        asr: '15:24',
+        maghrib: '17:44',
+        isha: '19:14',
+      },
+      fetchedAt: '2026-12-25T09:00:00Z',
+    },
+    date,
+    { maghrib: 2 },
+  );
+  assert.equal(merged.usingLive, true);
+  assert.equal(merged.list[0].formatted24, '05:31');
+  assert.equal(merged.list[4].formatted24, '17:46');
+});

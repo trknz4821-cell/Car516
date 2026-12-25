@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Download,
-  ExternalLink,
   Loader2,
   ShieldCheck,
   Smartphone,
@@ -24,7 +23,6 @@ interface ApkStatusResponse {
   available: boolean;
   verified: boolean;
   fileName: string;
-  downloadUrl: string;
   version: string;
   versionCode: number;
   packageName: string;
@@ -36,10 +34,7 @@ interface ApkStatusResponse {
   signed: boolean;
   signatureScheme: string;
   updatedAt: string;
-  error?: string;
 }
-
-type DownloadUiState = 'idle' | 'started';
 
 function detectIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -49,48 +44,30 @@ function detectIosDevice(): boolean {
   return false;
 }
 
-function isExternalApkUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  const trimmed = url.trim();
-  return /^https:\/\/.+\.apk(\?.*)?$/i.test(trimmed) && !trimmed.includes('android-project.zip');
-}
-
 const FAQ_ITEMS = [
   {
-    qAr: 'هل يتم تحميل تطبيق DRIVE OS كملف APK مباشر بدون فك ضغط؟',
-    qEn: 'Does DRIVE OS download as a direct APK without unzipping?',
-    aAr: 'نعم. عند الضغط على زر «تحميل التطبيق الآن» يبدأ المتصفح فوراً بتنزيل ملف DRIVE-OS.apk الحقيقي والموقّع رقمياً مباشرة إلى مجلد التنزيلات، دون أي ملفات مضغوطة ZIP أو خطوات فك ضغط.',
-    aEn: 'Yes. Clicking Download App Now immediately downloads the signed DRIVE-OS.apk directly to your browser Downloads folder with no ZIP archives or unzipping required.',
+    qAr: 'هل تطبيق DRIVE OS مجاني بالكامل؟',
+    qEn: 'Is DRIVE OS completely free?',
+    aAr: 'نعم. تحميل تطبيق DRIVE-OS.apk واستخدام جميع مميزات الموقع والتطبيق مجاني بالكامل دون أي اشتراكات أو رسوم أو تسجيل دخول.',
+    aEn: 'Yes. Downloading DRIVE-OS.apk and using every feature on both the website and Android app is completely free with no subscriptions, fees, or sign-in required.',
   },
   {
-    qAr: 'لماذا لا أستطيع تحميل ملف APK على جهاز iPhone أو iPad؟',
-    qEn: 'Why can’t I install the APK on iPhone or iPad?',
-    aAr: 'نظام iOS من Apple لا يدعم تثبيت ملفات Android APK. تطبيق DRIVE OS APK مخصص لشاشات السيارات وأجهزة Android TV وهواتف Android المتوافقة فقط.',
-    aEn: 'Apple iOS does not support installing Android APK files. DRIVE OS APK is built exclusively for Android car displays, Android TV, and compatible Android phones.',
+    qAr: 'هل يتم تحميل ملف APK مباشر بدون ZIP؟',
+    qEn: 'Is it a direct APK download without ZIP?',
+    aAr: 'نعم. عند الضغط على زر التحميل يبدأ تنزيل ملف DRIVE-OS.apk الحقيقي والموقّع مباشرة في المتصفح دون الحاجة لفك الضغط.',
+    aEn: 'Yes. Tapping the download button streams the signed DRIVE-OS.apk directly in your browser with no ZIP archive to extract.',
   },
   {
-    qAr: 'هل يعمل DRIVE OS على كل شاشات السيارات وAndroid TV؟',
-    qEn: 'Does DRIVE OS work on every car screen and Android TV?',
-    aAr: 'يعمل على شاشات السيارات بنظام Android (8.0+) وأجهزة Android Automotive وAndroid TV التي تسمح بتثبيت تطبيقات خارجية. لا يمكن تثبيت ملفات APK على الشاشات المغلقة التي لا تعمل بنظام Android.',
-    aEn: 'It supports Android 8.0+ head units, compatible Android Automotive displays, and Android TV devices that allow app installation. Closed proprietary OEM head units without Android cannot install APKs.',
+    qAr: 'كيف يعمل GPS وتحديد المدينة؟',
+    qEn: 'How does GPS and city detection work?',
+    aAr: 'يستخدم التطبيق خدمات الموقع الأصلية في Android لدمج GPS والشبكة بأعلى دقة متاحة، ويعرض دقة التحديد بالمتر ويرفض الإحداثيات القديمة. عند انتقال السيارة لمدينة أخرى تتحدث المدينة والطقس ومواقيت الصلاة تلقائياً، كما يمكنك اختيار المدينة يدوياً في أي وقت.',
+    aEn: 'The app uses native Android Location Services to fuse GPS and network providers at highest available accuracy, shows accuracy in meters, rejects stale fixes, and automatically updates city, weather, and prayer times when moving between cities. Manual city selection is always available.',
   },
   {
-    qAr: 'كيف يتم حساب سرعة السيارة؟ وهل يتصل بـ OBD-II؟',
-    qEn: 'How is speed calculated? Does it connect to OBD-II?',
-    aAr: 'تعتمد قراءة السرعة حصرياً على حساس GPS في الجهاز عند منح الإذن، مع إظهار دقة الإشارة. لا ندّعي الاتصال بحساسات السيارة أو منفذ OBD-II إلا عند إضافة ربط عتادي مخصص.',
-    aEn: 'Speed is read exclusively from device GPS when permission is granted, with accuracy displayed. We never claim OBD-II or CAN-bus connectivity without dedicated hardware integration.',
-  },
-  {
-    qAr: 'هل تعمل الأذكار ومواقيت الصلاة دون إنترنت؟',
-    qEn: 'Do Adhkar and prayer times work offline?',
-    aAr: 'نعم. تُحسب مواقيت الصلاة محلياً بمعادلات فلكية دقيقة وتُخزن مكتبة الأذكار وقائمة الانتظار محلياً على جهازك دون الحاجة لاتصال دائم بالإنترنت.',
-    aEn: 'Yes. Prayer times are computed locally via astronomical equations and the Adhkar library and queue state are persisted locally without requiring internet access.',
-  },
-  {
-    qAr: 'كيف أعود للواجهة الأصلية بعد تعيين DRIVE OS كواجهة رئيسية؟',
-    qEn: 'How do I return to my stock launcher?',
-    aAr: 'من إعدادات Android ← التطبيقات ← التطبيقات الافتراضية ← تطبيق الشاشة الرئيسية، يمكنك التبديل فوراً بين DRIVE OS وواجهة جهازك الأصلية في أي وقت.',
-    aEn: 'Open Android Settings → Apps → Default Apps → Home App to switch instantly back to your original launcher at any time.',
+    qAr: 'هل يعمل التطبيق بدون إنترنت؟',
+    qEn: 'Does DRIVE OS work offline?',
+    aAr: 'نعم. تعمل واجهة قمرة القيادة والثيمات والأذكار ودعاء السفر وراديو FM الأصلي ومواقيت الصلاة المحسوبة فلكياً والعداد عبر GPS بدون إنترنت. يتم تحديث الطقس المباشر فور توفر الاتصال.',
+    aEn: 'Yes. The cockpit UI, themes, Adhkar, Travel Dua, native OEM FM radio, astronomical prayer times, and GPS speedometer all work offline. Live weather updates whenever connectivity is available.',
   },
 ];
 
@@ -103,80 +80,78 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const lang = config.language;
   const [isIos] = useState<boolean>(() => detectIosDevice());
   const [apkStatus, setApkStatus] = useState<ApkStatusResponse | null>(null);
-  const [checkingApk, setCheckingApk] = useState(true);
-  const [downloadState, setDownloadState] = useState<DownloadUiState>('idle');
-  const [isEmbeddedApk] = useState<boolean>(
-    () => typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local',
-  );
+  const [checking, setChecking] = useState(false);
+  const [downloadStarted, setDownloadStarted] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
+  const isEmbeddedApk =
+    typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local';
+
   useEffect(() => {
-    if (isEmbeddedApk) {
-      setCheckingApk(false);
-      return;
-    }
-    let active = true;
-    setCheckingApk(true);
-    fetch('/api/apk-status', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((data: ApkStatusResponse) => {
-        if (active) setApkStatus(data);
+    if (isEmbeddedApk) return;
+    const controller = new AbortController();
+    setChecking(true);
+    fetch('/api/apk-status', { cache: 'no-store', signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ApkStatusResponse | null) => {
+        setApkStatus(data);
+        setStatusError(null);
       })
       .catch(() => {
-        if (active) setApkStatus(null);
+        if (!controller.signal.aborted) {
+          setStatusError(
+            lang === 'ar'
+              ? 'تعذر التحقق من حالة الملف حالياً. يمكنك إعادة المحاولة.'
+              : 'Could not check APK status right now.',
+          );
+        }
       })
       .finally(() => {
-        if (active) setCheckingApk(false);
+        if (!controller.signal.aborted) setChecking(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [isEmbeddedApk]);
+    return () => controller.abort();
+  }, [isEmbeddedApk, lang]);
 
-  const hasExternalApk = isExternalApkUrl(release.apkDownloadUrl);
-  const localVerified = Boolean(apkStatus?.available && apkStatus?.verified);
-  const canDownload = localVerified || hasExternalApk;
-  const directApkUrl = hasExternalApk
-    ? release.apkDownloadUrl.trim()
-    : apkStatus?.downloadUrl || '/download/DRIVE-OS.apk';
-
-  const displayVersion = hasExternalApk
-    ? release.version
-    : apkStatus?.version || release.version;
-  const displaySize = hasExternalApk
-    ? release.fileSizeLabel
-    : apkStatus?.sizeLabel || release.fileSizeLabel;
-  const displayMinAndroid = apkStatus?.minAndroid || release.minAndroid;
-  const displayShaShort = apkStatus?.sha256 ? `${apkStatus.sha256.slice(0, 12)}…` : '';
+  const handleDirectDownload = () => {
+    setStatusError(null);
+    setDownloadStarted(true);
+    const link = document.createElement('a');
+    link.href = '/api/download/apk';
+    link.setAttribute('download', 'DRIVE-OS.apk');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
 
   const installSteps = [
     {
       step: '01',
-      titleAr: 'تحميل ملف DRIVE-OS.apk',
-      titleEn: 'Download DRIVE-OS.apk',
-      bodyAr: 'اضغط على زر «تحميل التطبيق الآن» وانتظر اكتمال شريط التنزيل في المتصفح (Chrome أو Samsung Internet أو أي متصفح Android متوافق).',
-      bodyEn: 'Tap Download App Now and wait for the native browser download bar to complete in Chrome, Samsung Internet, or any compatible Android browser.',
+      titleAr: 'التحميل المجاني المباشر لملف DRIVE-OS.apk',
+      titleEn: 'Direct Free Download of DRIVE-OS.apk',
+      bodyAr: 'اضغط على زر «تحميل DRIVE OS APK مجاناً» ليبدأ تنزيل الملف مباشرة في المتصفح بدون حساب وبدون ملفات مضغوطة.',
+      bodyEn: 'Tap the free download button to stream DRIVE-OS.apk directly in your browser without any account or ZIP file.',
     },
     {
       step: '02',
       titleAr: 'فتح الملف من التنزيلات',
       titleEn: 'Open From Downloads',
-      bodyAr: 'بعد اكتمال التنزيل، اضغط على إشعار الاكتمال أو افتح مجلد التنزيلات في جهازك ثم اختر الملف DRIVE-OS.apk.',
-      bodyEn: 'Once complete, tap the download notification or open your device Downloads folder and select DRIVE-OS.apk.',
+      bodyAr: 'اضغط على إشعار اكتمال التنزيل أو افتح مجلد التنزيلات في جهاز Android واختر DRIVE-OS.apk.',
+      bodyEn: 'Tap the download notification or open Downloads and choose DRIVE-OS.apk.',
     },
     {
       step: '03',
-      titleAr: 'السماح بالتثبيت وتثبيت التطبيق',
+      titleAr: 'السماح بالتثبيت',
       titleEn: 'Allow & Install',
-      bodyAr: 'إذا طلب النظام الإذن، فعّل خيار «السماح بتثبيت التطبيقات من هذا المصدر» للمتصفح، ثم اضغط «تثبيت» لتظهر أيقونة DRIVE OS على جهازك.',
-      bodyEn: 'If prompted, allow "Install unknown apps" for your browser, then tap Install to add DRIVE OS to your device.',
+      bodyAr: 'فعّل «السماح بتثبيت التطبيقات من هذا المصدر» إذا طلب النظام، ثم اضغط «تثبيت».',
+      bodyEn: 'Enable "Install unknown apps" for your browser if prompted, then tap Install.',
     },
     {
       step: '04',
-      titleAr: 'تشغيل التطبيق ومنح الصلاحيات',
-      titleEn: 'Launch & Configure',
-      bodyAr: 'افتح تطبيق DRIVE OS، واسمح بصلاحية الموقع لحساب سرعة GPS ومواقيت الصلاة والطقس بدقة، ويمكنك تعيينه كواجهة رئيسية من إعدادات Android.',
-      bodyEn: 'Open DRIVE OS, allow location permission for GPS speed, prayer times, and weather, and optionally select it as your Home launcher in Android settings.',
+      titleAr: 'تشغيل DRIVE OS ومنح صلاحية الموقع',
+      titleEn: 'Launch & Allow Location',
+      bodyAr: 'افتح التطبيق، واسمح بصلاحية الموقع للسرعة الحقيقية وتحديث المدينة والطقس ومواقيت الصلاة بدقة عالية.',
+      bodyEn: 'Open the app and grant location permission for accurate GPS speed, city detection, weather, and prayer times.',
     },
   ];
 
@@ -185,19 +160,19 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-white">
-            {lang === 'ar' ? 'تطبيق DRIVE OS ودليل التثبيت' : 'DRIVE OS App & Setup Guide'}
+            {lang === 'ar' ? 'تحميل تطبيق DRIVE OS مجاناً' : 'Download DRIVE OS Free'}
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
             {lang === 'ar'
-              ? 'تنزيل مباشر لملف DRIVE-OS.apk الموقّع لشاشات Android الأفقية وأجهزة Android TV.'
-              : 'Direct download of the signed DRIVE-OS.apk for landscape Android head units and Android TV.'}
+              ? 'ملف DRIVE-OS.apk حقيقي وموقّع وجاهز للتثبيت المباشر على شاشات السيارات وأجهزة Android TV مجاناً وبدون تسجيل دخول.'
+              : 'Real signed DRIVE-OS.apk ready for direct installation on Android car displays and Android TV — 100% free, no login.'}
           </p>
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-white/[0.04] rounded-xl border border-white/8 w-fit">
           {(
             [
-              ['download', lang === 'ar' ? 'تحميل APK' : 'Download'],
+              ['download', lang === 'ar' ? 'التحميل المباشر' : 'Download APK'],
               ['guide', lang === 'ar' ? 'شرح التثبيت' : 'Setup Guide'],
               ['faq', lang === 'ar' ? 'الأسئلة الشائعة' : 'FAQ'],
             ] as const
@@ -217,238 +192,139 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       </div>
 
       {mode === 'download' && (
-        <div className="space-y-6">
-          <div className="glass-panel rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-            {/* App visual preview */}
-            <div className="lg:col-span-5 relative min-h-[280px]">
-              <img
-                src={CAR_ASSETS.heroCockpit}
-                alt="DRIVE OS Android display preview"
-                className="w-full h-full object-cover"
-                referrerPolicy="no-referrer"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/20" />
-              <div className="absolute top-5 inset-x-5 flex items-center justify-between">
-                <div
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/55 backdrop-blur-md border border-white/15"
-                  style={{ fontFamily: 'Outfit, sans-serif' }}
-                >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: config.accentColor }}
-                  />
-                  <span className="text-xs font-bold tracking-[0.16em] text-white">DRIVE OS</span>
-                </div>
-                {localVerified && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-medium text-emerald-200 backdrop-blur-md">
-                    <ShieldCheck size={13} />
-                    <span>{lang === 'ar' ? 'APK موقّع' : 'Signed APK'}</span>
-                  </span>
-                )}
+        <div className="glass-panel rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+          {/* Preview Panel */}
+          <div className="lg:col-span-5 relative min-h-[280px]">
+            <img
+              src={CAR_ASSETS.heroCockpit}
+              alt="DRIVE OS Android display preview"
+              className="w-full h-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/25" />
+            <div className="absolute top-5 inset-x-5 flex items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/15"
+                style={{ fontFamily: 'Outfit, sans-serif' }}
+              >
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: config.accentColor }} />
+                <span className="text-xs font-bold tracking-[0.16em] text-white">DRIVE OS</span>
               </div>
-              <div className="absolute bottom-5 inset-x-5">
-                <div
-                  className="font-semibold text-2xl text-white"
-                  style={{ fontFamily: 'Outfit, sans-serif' }}
-                >
-                  DRIVE-OS.apk
-                </div>
-                <div className="text-xs text-zinc-300 mt-1 font-display-num flex flex-wrap items-center gap-2" dir="ltr">
-                  <span>v{displayVersion}</span>
-                  <span className="text-zinc-500">·</span>
-                  <span>{displaySize}</span>
-                  {apkStatus?.packageName && (
-                    <>
-                      <span className="text-zinc-500">·</span>
-                      <span className="text-zinc-400">{apkStatus.packageName}</span>
-                    </>
-                  )}
-                </div>
-              </div>
+              {apkStatus?.verified && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-medium text-emerald-200 backdrop-blur-md">
+                  <ShieldCheck size={13} />
+                  <span>{lang === 'ar' ? 'APK موقّع وجاهز' : 'Signed APK'}</span>
+                </span>
+              )}
             </div>
 
-            {/* Download controls & metadata */}
-            <div className="lg:col-span-7 p-6 md:p-8 flex flex-col justify-between gap-6">
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-300">
-                  <span>
-                    {lang === 'ar' ? 'الإصدار:' : 'Version:'}{' '}
-                    <strong className="font-display-num text-white inline-block" dir="ltr">{displayVersion}</strong>
-                  </span>
-                  <span className="text-zinc-600">·</span>
-                  <span>
-                    {lang === 'ar' ? 'الحجم الفعلي:' : 'File size:'}{' '}
-                    <strong className="font-display-num text-white inline-block" dir="ltr">{displaySize}</strong>
-                  </span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="font-display-num inline-block" dir="ltr">{release.releaseDate}</span>
-                </div>
-
-                <p className="text-sm text-zinc-300 leading-relaxed">
-                  {lang === 'ar' ? release.notesAr : release.notesEn}
-                </p>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-zinc-300">
-                  <div className="flex items-center gap-2">
-                    <Smartphone size={15} className="text-zinc-400 shrink-0" />
-                    <span dir="ltr">{displayMinAndroid}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Tv size={15} className="text-zinc-400 shrink-0" />
-                    <span>{lang === 'ar' ? 'يدعم الريموت والأسهم (D-Pad)' : 'Supports D-Pad & Remote'}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck size={15} className="text-zinc-400 shrink-0" />
-                    <span>
-                      {apkStatus?.signatureScheme
-                        ? lang === 'ar'
-                          ? `توقيع رقمي متحقق (${apkStatus.signatureScheme})`
-                          : `Verified (${apkStatus.signatureScheme})`
-                        : lang === 'ar'
-                          ? 'توقيع رقمي جاهز للتثبيت'
-                          : 'Digitally signed APK'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 size={15} className="text-zinc-400 shrink-0" />
-                    <span>
-                      {lang === 'ar'
-                        ? 'تثبيت مباشر بدون فك ضغط'
-                        : 'Direct install, no unzipping'}
-                    </span>
-                  </div>
-                </div>
-
-                {displayShaShort && (
-                  <div className="text-[11px] text-zinc-500 font-mono">
-                    <span dir="ltr" className="inline-block">
-                      SHA-256: <span className="text-zinc-400">{displayShaShort}</span>
-                    </span>
-                  </div>
-                )}
+            <div className="absolute bottom-5 inset-x-5 space-y-2">
+              <div className="text-xl font-bold text-white">
+                {lang === 'ar' ? 'نسخة DRIVE OS الكاملة المجانية' : 'DRIVE OS Full Free Release'}
               </div>
-
-              {/* Action area: iOS warning vs Verified direct APK download */}
-              <div className="space-y-4">
-                {isEmbeddedApk ? (
-                  <div className="flex items-start gap-3 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-100 leading-relaxed">
-                    <CheckCircle2 size={17} className="shrink-0 mt-0.5 text-emerald-300" />
-                    <span>
-                      {lang === 'ar'
-                        ? `أنت تستخدم تطبيق DRIVE OS المثبت حالياً (الإصدار ${displayVersion}) وتعمل جميع الملفات والواجهات محلياً دون الحاجة لاتصال دائم بالإنترنت.`
-                        : `You are running the installed DRIVE OS app (v${displayVersion}) with all UI assets bundled locally for instant offline launch.`}
-                    </span>
-                  </div>
-                ) : isIos ? (
-                  <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-5 space-y-2.5">
-                    <div className="flex items-start gap-3">
-                      <AlertCircle size={20} className="text-amber-300 shrink-0 mt-0.5" />
-                      <div className="space-y-1.5">
-                        <div className="text-sm font-bold text-amber-100">
-                          {lang === 'ar'
-                            ? 'تطبيق DRIVE OS مخصص لأجهزة Android'
-                            : 'DRIVE OS APK is for Android devices'}
-                        </div>
-                        <p className="text-xs text-amber-100/85 leading-relaxed">
-                          {lang === 'ar'
-                            ? 'تم اكتشاف أنك تستخدم جهاز iPhone أو iPad. نظام iOS لا يدعم تثبيت ملفات APK الخاصة بنظام Android، لذلك تم تعطيل تنزيل الملف على هذا الجهاز. لتحميل وتثبيت التطبيق، افتح هذه الصفحة من شاشة السيارة أو هاتف يعمل بنظام Android باستخدام Chrome أو Samsung Internet.'
-                            : 'It looks like you are using an iPhone or iPad. Apple iOS does not support installing Android APK files, so APK download is disabled on this device. Open this page on an Android car display or Android phone using Chrome or Samsung Internet to install DRIVE-OS.apk.'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ) : checkingApk && !hasExternalApk ? (
-                  <div className="inline-flex items-center gap-2.5 px-6 py-4 rounded-xl bg-white/8 text-sm text-zinc-300">
-                    <Loader2 size={18} className="animate-spin" />
-                    <span>
-                      {lang === 'ar'
-                        ? 'جاري التحقق من سلامة ملف DRIVE-OS.apk...'
-                        : 'Verifying DRIVE-OS.apk integrity...'}
-                    </span>
-                  </div>
-                ) : !canDownload ? (
-                  <div className="flex items-start gap-3 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-100 leading-relaxed">
-                    <AlertCircle size={17} className="shrink-0 mt-0.5 text-red-300" />
-                    <span>
-                      {lang === 'ar'
-                        ? 'ملف DRIVE-OS.apk غير متاح أو لم يجتز فحص السلامة حالياً. يرجى المحاولة لاحقاً.'
-                        : 'DRIVE-OS.apk is currently unavailable or failed verification. Please try again later.'}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    <a
-                      href={directApkUrl}
-                      download="DRIVE-OS.apk"
-                      onClick={() => setDownloadState('started')}
-                      className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 active:scale-[0.99]"
-                      style={{ backgroundColor: config.accentColor }}
-                    >
-                      <Download size={20} />
-                      <span>
-                        {lang === 'ar' ? 'تحميل التطبيق الآن' : 'Download App Now'}
-                      </span>
-                      <span
-                        className="text-xs font-medium text-white/80 font-display-num"
-                        style={{ fontFamily: 'Outfit, sans-serif' }}
-                      >
-                        DRIVE-OS.apk
-                      </span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => onModeChange('guide')}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-4 rounded-2xl text-sm font-medium bg-white/8 text-zinc-200 hover:bg-white/14 transition-colors"
-                    >
-                      <ExternalLink size={15} />
-                      <span>{lang === 'ar' ? 'شرح التثبيت' : 'Install Guide'}</span>
-                    </button>
-                  </div>
-                )}
-
-                {!isIos && canDownload && downloadState === 'started' && (
-                  <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 leading-relaxed">
-                    <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-300" />
-                    <span>
-                      {lang === 'ar'
-                        ? 'بدأ تنزيل ملف DRIVE-OS.apk مباشرة من الخادم. راقب شريط تقدم التنزيل في المتصفح، وعند اكتماله اضغط على الملف في التنزيلات لتظهر شاشة تثبيت Android.'
-                        : 'DRIVE-OS.apk download has started directly from the server. Track progress in your browser, then tap the file in Downloads to launch the Android installer.'}
-                    </span>
-                  </div>
-                )}
-
-                {!isIos && canDownload && downloadState === 'idle' && (
-                  <p className="text-xs text-zinc-400">
-                    {lang === 'ar'
-                      ? 'الحالة: ملف DRIVE-OS.apk جاهز ومتحقق من توقيعه للتنزيل المباشر عبر Google Chrome و Samsung Internet ومتصفحات Android المتوافقة.'
-                      : 'Status: Verified & signed DRIVE-OS.apk ready for direct download on Google Chrome, Samsung Internet, and compatible Android browsers.'}
-                  </p>
-                )}
+              <div className="text-xs text-zinc-300 font-display-num flex flex-wrap items-center gap-2" dir="ltr">
+                <span>DRIVE-OS.apk</span>
+                <span>·</span>
+                <span>v{apkStatus?.version || release.version}</span>
+                <span>·</span>
+                <span>{apkStatus?.sizeLabel || release.fileSizeLabel}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-300">
+                <span className="inline-flex items-center gap-1">
+                  <Smartphone size={13} />
+                  <span dir="ltr">{apkStatus?.minAndroid || 'Android 8.0 (API 26)+'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Tv size={13} />
+                  <span>{lang === 'ar' ? 'يدعم Android TV' : 'Android TV'}</span>
+                </span>
               </div>
             </div>
           </div>
 
-          {/* Inline post-download instructions */}
-          <div className="glass-panel rounded-3xl p-6 md:p-7 space-y-5">
-            <h2 className="text-lg font-bold text-white">
-              {lang === 'ar' ? 'تعليمات التثبيت بعد التنزيل' : 'Post-Download Installation Steps'}
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {installSteps.map((item) => (
-                <div
-                  key={item.step}
-                  className="rounded-2xl bg-white/[0.03] border border-white/8 p-4 space-y-2"
-                >
-                  <div className="font-display-num text-xs text-zinc-400">{item.step}</div>
-                  <h3 className="text-sm font-bold text-white">
-                    {lang === 'ar' ? item.titleAr : item.titleEn}
-                  </h3>
-                  <p className="text-xs text-zinc-400 leading-relaxed">
-                    {lang === 'ar' ? item.bodyAr : item.bodyEn}
-                  </p>
-                </div>
-              ))}
+          {/* Direct Download Actions */}
+          <div className="lg:col-span-7 p-6 md:p-8 flex flex-col justify-between gap-6">
+            <div className="space-y-3">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-xs font-bold text-emerald-200">
+                <CheckCircle2 size={14} />
+                <span>{lang === 'ar' ? 'مجاني بالكامل · بدون حساب أو اشتراك' : '100% Free · No Account Required'}</span>
+              </div>
+              <h2 className="text-2xl font-bold text-white">
+                {lang === 'ar' ? 'إصدار الاستقرار وGPS الدقيق' : 'Stability & Precision GPS Release'}
+              </h2>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                {lang === 'ar' ? release.notesAr : release.notesEn}
+              </p>
             </div>
+
+            {isEmbeddedApk ? (
+              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-5 text-sm text-emerald-100">
+                {lang === 'ar'
+                  ? 'أنت تشغّل تطبيق DRIVE OS المثبت محلياً بالفعل.'
+                  : 'You are already running the installed DRIVE OS APK.'}
+              </div>
+            ) : isIos ? (
+              <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-5 flex items-start gap-3">
+                <AlertCircle size={20} className="text-amber-300 shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-100 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'تم اكتشاف جهاز iPhone أو iPad. نظام iOS لا يدعم تثبيت ملفات APK الخاصة بنظام Android. افتح هذه الصفحة من شاشة السيارة أو هاتف Android لتحميل التطبيق.'
+                    : 'iOS does not support Android APK installation. Open this page from an Android car screen or phone.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {statusError && (
+                  <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 p-3 text-xs text-amber-100">
+                    {statusError}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={checking || (apkStatus !== null && !apkStatus.verified)}
+                  onClick={handleDirectDownload}
+                  className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 disabled:opacity-50 w-full sm:w-auto"
+                  style={{ backgroundColor: config.accentColor }}
+                >
+                  {checking ? <Loader2 size={18} className="animate-spin" /> : <Download size={20} />}
+                  <span>
+                    {lang === 'ar' ? 'تحميل DRIVE OS APK مجاناً' : 'Download DRIVE-OS.apk Free'}
+                  </span>
+                </button>
+
+                {downloadStarted && (
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-3.5 text-xs text-emerald-100">
+                    {lang === 'ar'
+                      ? 'بدأ تنزيل ملف DRIVE-OS.apk مباشرة في المتصفح. بعد اكتماله اضغط عليه للتثبيت.'
+                      : 'Direct download of DRIVE-OS.apk started. Tap the completed file to install.'}
+                  </div>
+                )}
+
+                {apkStatus?.sha256 && (
+                  <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3.5 text-[11px] text-zinc-400 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{lang === 'ar' ? 'الحزمة:' : 'Package:'}</span>
+                      <span className="font-mono text-zinc-200" dir="ltr">
+                        {apkStatus.packageName} (v{apkStatus.version} · build {apkStatus.versionCode})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>SHA-256:</span>
+                      <span className="font-mono text-zinc-300 break-all" dir="ltr">
+                        {apkStatus.sha256}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{lang === 'ar' ? 'التوقيع:' : 'Signature:'}</span>
+                      <span className="text-emerald-300 font-medium" dir="ltr">
+                        {apkStatus.signatureScheme}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -486,9 +362,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                   </span>
                   <ChevronDown
                     size={18}
-                    className={`shrink-0 text-zinc-400 transition-transform ${
-                      expanded ? 'rotate-180' : ''
-                    }`}
+                    className={`shrink-0 text-zinc-400 transition-transform ${expanded ? 'rotate-180' : ''}`}
                   />
                 </button>
                 {expanded && (

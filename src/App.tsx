@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, Play, X } from 'lucide-react';
 import {
-  ApkRelease,
   AppView,
+  CityOption,
   DhikrEntry,
   DriveDesignConfig,
   ThemePreset,
@@ -12,23 +11,17 @@ import {
 import { DEFAULT_APK_RELEASE, DEFAULT_DESIGN_CONFIG } from './data/defaults';
 import { THEME_PRESETS } from './data/themes';
 import { INITIAL_ADHKAR_LIBRARY } from './data/adhkar';
-import { auth, googleProvider, testConnection } from './firebase/config';
-import { persistGet, persistRemove, persistSet } from './utils/storage';
 import {
-  CloudDesignRecord,
-  deleteCloudDhikr,
-  deleteCloudTheme,
-  deleteDesignFromCloud,
-  fetchCloudAdhkar,
-  fetchCloudReleases,
-  fetchCloudThemes,
-  loadUserDesignsFromCloud,
-  saveDesignToCloud,
-  syncUserProfile,
-  upsertCloudDhikr,
-  upsertCloudRelease,
-  upsertCloudTheme,
-} from './firebase/firestoreService';
+  flushPendingPersists,
+  persistGet,
+  persistRemove,
+  persistSet,
+  persistSetDebounced,
+} from './utils/storage';
+import { buildWeatherFromOpenMeteo } from './utils/weatherLogic';
+import { LivePrayerTimings, PrayerNameKey } from './utils/prayerTimes';
+import { GpsFix } from './utils/gpsEngine';
+import { useGpsLocation } from './hooks/useGpsLocation';
 import { HomeView } from './components/views/HomeView';
 import { CarsView } from './components/views/CarsView';
 import { ThemesView } from './components/views/ThemesView';
@@ -42,7 +35,87 @@ import { AdminView } from './components/views/AdminView';
 const STORAGE_ACTIVE_CONFIG = 'driveos_active_config_v1';
 const STORAGE_SAVED_DESIGNS = 'driveos_saved_designs_v1';
 const STORAGE_FAVORITE_THEMES = 'driveos_favorite_themes_v1';
+const STORAGE_CUSTOM_THEMES = 'driveos_custom_themes_v1';
+const STORAGE_CUSTOM_ADHKAR = 'driveos_custom_adhkar_v1';
 const STORAGE_LAST_WEATHER = 'driveos_last_weather_v1';
+const STORAGE_WEATHER_BY_CITY = 'driveos_weather_cache_by_city_v1';
+const STORAGE_ALADHAN_CACHE = 'driveos_aladhan_cache_v1';
+
+function buildCoordKey(lat: number, lon: number): string {
+  return `${lat.toFixed(2)},${lon.toFixed(2)}`;
+}
+
+function buildAladhanDateKey(date: Date): string {
+  return `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()}`;
+}
+
+function readWeatherCityCache(): Record<string, WeatherData> {
+  try {
+    const raw = persistGet(STORAGE_WEATHER_BY_CITY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, WeatherData>;
+    }
+  } catch {
+    // ignore corrupted cache
+  }
+  return {};
+}
+
+function writeWeatherCityCache(cache: Record<string, WeatherData>) {
+  const keys = Object.keys(cache);
+  if (keys.length > 25) {
+    keys
+      .sort((a, b) => Date.parse(cache[a]?.fetchedAt || '') - Date.parse(cache[b]?.fetchedAt || ''))
+      .slice(0, keys.length - 25)
+      .forEach((k) => delete cache[k]);
+  }
+  persistSetDebounced(STORAGE_WEATHER_BY_CITY, JSON.stringify(cache), 250);
+}
+
+function readAladhanCache(): Record<string, LivePrayerTimings> {
+  try {
+    const raw = persistGet(STORAGE_ALADHAN_CACHE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, LivePrayerTimings>;
+    }
+  } catch {
+    // ignore corrupted cache
+  }
+  return {};
+}
+
+function writeAladhanCache(cache: Record<string, LivePrayerTimings>) {
+  const keys = Object.keys(cache);
+  if (keys.length > 30) {
+    keys
+      .sort((a, b) => Date.parse(cache[a]?.fetchedAt || '') - Date.parse(cache[b]?.fetchedAt || ''))
+      .slice(0, keys.length - 30)
+      .forEach((k) => delete cache[k]);
+  }
+  persistSetDebounced(STORAGE_ALADHAN_CACHE, JSON.stringify(cache), 250);
+}
+
+const ALADHAN_METHOD_MAP: Record<string, number> = {
+  umm_al_qura: 4,
+  mwl: 3,
+  egyptian: 5,
+  karachi: 1,
+  isna: 2,
+  gulf: 8,
+};
+
+function fetchWithTimeout(url: string, timeoutMs: number, externalSignal?: AbortSignal): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+  return fetch(url, { signal: controller.signal }).finally(() => {
+    window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  });
+}
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -55,22 +128,44 @@ class AppErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error) {
     return { hasError: true, message: error.message };
   }
+  handleResetAndReload = () => {
+    try {
+      persistRemove(STORAGE_ACTIVE_CONFIG);
+      persistRemove(STORAGE_WEATHER_BY_CITY);
+      persistRemove(STORAGE_ALADHAN_CACHE);
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  };
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#060709] text-white flex items-center justify-center p-6 text-center">
-          <div className="max-w-md space-y-4">
-            <h1 className="text-2xl font-bold">DRIVE OS</h1>
-            <p className="text-sm text-zinc-400">
-              حدث خطأ غير متوقع في واجهة التطبيق. يمكنك إعادة التحميل للمتابعة.
+        <div
+          className="min-h-screen bg-[#060709] text-white flex items-center justify-center p-6 text-center"
+          dir="rtl"
+        >
+          <div className="max-w-md space-y-4 rounded-3xl border border-white/10 bg-[#0D1118] p-8">
+            <h1 className="text-2xl font-bold tracking-wider">DRIVE OS</h1>
+            <p className="text-sm text-zinc-300 leading-relaxed">
+              حدث خطأ غير متوقع في واجهة التطبيق. يمكنك إعادة التشغيل فوراً دون فقدان نظامك.
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-5 py-2.5 rounded-xl bg-blue-600 text-sm font-semibold text-white"
-            >
-              إعادة تحميل الصفحة
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 text-sm font-semibold text-white"
+              >
+                إعادة التشغيل
+              </button>
+              <button
+                type="button"
+                onClick={this.handleResetAndReload}
+                className="px-4 py-2.5 rounded-xl bg-white/10 text-xs font-medium text-zinc-200"
+              >
+                إصلاح الإعدادات المؤقتة
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -99,15 +194,20 @@ function DriveOsApp() {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<DriveDesignConfig>;
         if (parsed && parsed.schemaVersion && parsed.prayer && parsed.adhkar) {
+          const lat = Number(parsed.prayer.latitude);
+          const lon = Number(parsed.prayer.longitude);
           return {
             ...DEFAULT_DESIGN_CONFIG,
             ...parsed,
+            apps: Array.isArray(parsed.apps) && parsed.apps.length > 0 ? parsed.apps : DEFAULT_DESIGN_CONFIG.apps,
             widgets: { ...DEFAULT_DESIGN_CONFIG.widgets, ...(parsed.widgets || {}) },
             widgetSizes: { ...DEFAULT_DESIGN_CONFIG.widgetSizes, ...(parsed.widgetSizes || {}) },
             adhkar: { ...DEFAULT_DESIGN_CONFIG.adhkar, ...(parsed.adhkar || {}) },
             prayer: {
               ...DEFAULT_DESIGN_CONFIG.prayer,
               ...(parsed.prayer || {}),
+              latitude: Number.isFinite(lat) ? lat : DEFAULT_DESIGN_CONFIG.prayer.latitude,
+              longitude: Number.isFinite(lon) ? lon : DEFAULT_DESIGN_CONFIG.prayer.longitude,
               offsets: {
                 ...DEFAULT_DESIGN_CONFIG.prayer.offsets,
                 ...(parsed.prayer?.offsets || {}),
@@ -122,7 +222,7 @@ function DriveOsApp() {
         }
       }
     } catch {
-      // ignore corrupted cache
+      // ignore corrupted cache and safely fall back to defaults
     }
     return DEFAULT_DESIGN_CONFIG;
   });
@@ -130,7 +230,10 @@ function DriveOsApp() {
   const [savedDesigns, setSavedDesigns] = useState<DriveDesignConfig[]>(() => {
     try {
       const raw = persistGet(STORAGE_SAVED_DESIGNS);
-      if (raw) return JSON.parse(raw) as DriveDesignConfig[];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as DriveDesignConfig[];
+      }
     } catch {
       // ignore
     }
@@ -140,192 +243,410 @@ function DriveOsApp() {
   const [favoriteThemes, setFavoriteThemes] = useState<string[]>(() => {
     try {
       const raw = persistGet(STORAGE_FAVORITE_THEMES);
-      if (raw) return JSON.parse(raw) as string[];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as string[];
+      }
     } catch {
       // ignore
     }
     return ['mercedes-luxury', 'gold-edition'];
   });
 
-  const [themes, setThemes] = useState<ThemePreset[]>(THEME_PRESETS);
-  const [adhkarLibrary, setAdhkarLibrary] = useState<DhikrEntry[]>(INITIAL_ADHKAR_LIBRARY);
-  const [release, setRelease] = useState<ApkRelease>(DEFAULT_APK_RELEASE);
-
-  // Weather state (real Open-Meteo proxy + offline last-known cache)
-  const [weather, setWeather] = useState<WeatherData | null>(() => {
+  const [themes, setThemes] = useState<ThemePreset[]>(() => {
     try {
-      const cached = persistGet(STORAGE_LAST_WEATHER);
-      if (cached) {
-        const parsed = JSON.parse(cached) as WeatherData;
-        return { ...parsed, isFallback: true };
+      const raw = persistGet(STORAGE_CUSTOM_THEMES);
+      if (raw) {
+        const custom = JSON.parse(raw) as ThemePreset[];
+        if (Array.isArray(custom) && custom.length > 0) {
+          return [...THEME_PRESETS, ...custom.filter((c) => !THEME_PRESETS.some((p) => p.id === c.id))];
+        }
       }
     } catch {
       // ignore
     }
+    return THEME_PRESETS;
+  });
+
+  const [adhkarLibrary, setAdhkarLibrary] = useState<DhikrEntry[]>(() => {
+    try {
+      const raw = persistGet(STORAGE_CUSTOM_ADHKAR);
+      if (raw) {
+        const custom = JSON.parse(raw) as DhikrEntry[];
+        if (Array.isArray(custom) && custom.length > 0) {
+          return [
+            ...INITIAL_ADHKAR_LIBRARY,
+            ...custom.filter((c) => !INITIAL_ADHKAR_LIBRARY.some((p) => p.id === c.id)),
+          ];
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return INITIAL_ADHKAR_LIBRARY;
+  });
+
+  const release = DEFAULT_APK_RELEASE;
+
+  // Weather state (real Open-Meteo + per-coordinate offline cache so city switches never mix cities)
+  const [weather, setWeather] = useState<WeatherData | null>(() => {
+    const cKey = buildCoordKey(config.prayer.latitude, config.prayer.longitude);
+    const cityCache = readWeatherCityCache();
+    if (cityCache[cKey]) {
+      return { ...cityCache[cKey], isFallback: true };
+    }
     return null;
   });
   const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [livePrayerTimings, setLivePrayerTimings] = useState<LivePrayerTimings | null>(() => {
+    const cKey = buildCoordKey(config.prayer.latitude, config.prayer.longitude);
+    const dateKey = buildAladhanDateKey(new Date());
+    const cacheKey = `${cKey},${dateKey},${config.prayer.method},${config.prayer.asrSchool}`;
+    const cache = readAladhanCache();
+    return cache[cacheKey] || null;
+  });
 
-  // Auth & Cloud Sync state
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [cloudDesigns, setCloudDesigns] = useState<CloudDesignRecord[]>([]);
+  const weatherAbortRef = useRef<AbortController | null>(null);
+  const prayerAbortRef = useRef<AbortController | null>(null);
+  const weatherSeqRef = useRef(0);
+  const prayerSeqRef = useRef(0);
 
+  const isEmbeddedApk =
+    typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local';
   const lang = config.language;
+
+  // Prevent unhandled promise rejections from ever crashing or blanking the UI
+  useEffect(() => {
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    return () => {
+      window.removeEventListener('unhandledrejection', onUnhandled);
+      flushPendingPersists();
+    };
+  }, []);
+
+  // Unified high-accuracy GPS controller across the entire app (no duplicate background watchers!)
+  const handleGpsCityResolved = useCallback(
+    (city: CityOption, _fix: GpsFix) => {
+      setConfig((prev) => ({
+        ...prev,
+        prayer: {
+          ...prev.prayer,
+          useGps: true,
+          cityId: city.id,
+          manualCityName: prev.language === 'ar' ? city.nameAr : city.nameEn,
+          latitude: city.latitude,
+          longitude: city.longitude,
+          timezoneOffsetHours: city.timezoneOffsetHours,
+        },
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [],
+  );
+
+  const gpsState = useGpsLocation({
+    enabled: config.gpsEnabled,
+    syncCityToGps: config.gpsEnabled && config.prayer.useGps,
+    currentLat: config.prayer.latitude,
+    currentLon: config.prayer.longitude,
+    onCityResolved: handleGpsCityResolved,
+  });
 
   // Sync HTML dir, lang, and accent CSS variable
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     document.documentElement.style.setProperty('--drive-accent', config.accentColor);
-    document.documentElement.style.setProperty(
-      '--drive-accent-glow',
-      `${config.accentColor}44`,
-    );
+    document.documentElement.style.setProperty('--drive-accent-glow', `${config.accentColor}44`);
   }, [lang, config.accentColor]);
 
-  // Persist active config & lists to localStorage + Android SharedPreferences
+  // Debounced non-blocking persistence (flushes cleanly on hide/unload)
   useEffect(() => {
-    persistSet(STORAGE_ACTIVE_CONFIG, JSON.stringify(config));
+    persistSetDebounced(STORAGE_ACTIVE_CONFIG, JSON.stringify(config), 260);
   }, [config]);
 
   useEffect(() => {
-    persistSet(STORAGE_SAVED_DESIGNS, JSON.stringify(savedDesigns));
+    persistSetDebounced(STORAGE_SAVED_DESIGNS, JSON.stringify(savedDesigns), 260);
   }, [savedDesigns]);
 
   useEffect(() => {
-    persistSet(STORAGE_FAVORITE_THEMES, JSON.stringify(favoriteThemes));
+    persistSetDebounced(STORAGE_FAVORITE_THEMES, JSON.stringify(favoriteThemes), 260);
   }, [favoriteThemes]);
 
-  // Boot Firebase connection check + auth listener + public catalog fetch
-  useEffect(() => {
-    testConnection().catch(() => {});
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        syncUserProfile(config.language, config.id).catch(() => {});
-        try {
-          const rows = await loadUserDesignsFromCloud();
-          setCloudDesigns(rows);
-        } catch {
-          // graceful fallback when rules/network deny
+  // Fetch real hyper-local weather with AbortController + sequence guard to prevent race conditions
+  const refreshWeather = useCallback(
+    async (force = false) => {
+      const latNum = config.prayer.latitude;
+      const lonNum = config.prayer.longitude;
+      const cityName = config.prayer.manualCityName;
+      const coordKey = buildCoordKey(latNum, lonNum);
+
+      // Cancel any previous in-flight weather request immediately
+      weatherAbortRef.current?.abort();
+      const controller = new AbortController();
+      weatherAbortRef.current = controller;
+      const seq = ++weatherSeqRef.current;
+
+      const cityCache = readWeatherCityCache();
+      const cachedForCity = cityCache[coordKey];
+      setWeather((prev) => {
+        if (prev && prev.latitude !== undefined && prev.longitude !== undefined) {
+          if (buildCoordKey(prev.latitude, prev.longitude) === coordKey) {
+            return { ...prev, cityName };
+          }
         }
-      } else {
-        setCloudDesigns([]);
+        return cachedForCity ? { ...cachedForCity, cityName, isFallback: true } : null;
+      });
+      setWeatherError(null);
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setWeatherLoading(false);
+        setWeatherError(
+          config.language === 'ar'
+            ? 'لا يوجد اتصال بالإنترنت لتحديث الطقس حالياً.'
+            : 'No internet connection to update weather right now.',
+        );
+        return;
       }
-    });
 
-    Promise.all([fetchCloudThemes(), fetchCloudAdhkar(), fetchCloudReleases()])
-      .then(([remoteThemes, remoteAdhkar, remoteReleases]) => {
-        if (remoteThemes.length > 0) {
-          const merged = [...THEME_PRESETS];
-          for (const rt of remoteThemes) {
-            if (!merged.some((t) => t.id === rt.id)) merged.push(rt);
-          }
-          setThemes(merged);
-        }
-        if (remoteAdhkar.length > 0) {
-          const merged = [...INITIAL_ADHKAR_LIBRARY];
-          for (const rd of remoteAdhkar) {
-            if (!merged.some((a) => a.id === rd.id)) merged.push(rd);
-          }
-          setAdhkarLibrary(merged);
-        }
-        if (remoteReleases.length > 0) {
-          const validApkRelease = remoteReleases.find(
-            (r) =>
-              r.isBinaryAvailable &&
-              typeof r.apkDownloadUrl === 'string' &&
-              /\.apk(\?.*)?$/i.test(r.apkDownloadUrl.trim()) &&
-              !r.apkDownloadUrl.includes('android-project.zip'),
+      const lat = encodeURIComponent(latNum);
+      const lon = encodeURIComponent(lonNum);
+      const cityParam = encodeURIComponent(cityName);
+
+      setWeatherLoading(true);
+      try {
+        if (!isEmbeddedApk) {
+          const res = await fetchWithTimeout(
+            `/api/weather?lat=${lat}&lon=${lon}&city=${cityParam}${force ? '&force=1' : ''}`,
+            10_000,
+            controller.signal,
           );
-          if (validApkRelease) {
-            setRelease(validApkRelease);
+          if (seq !== weatherSeqRef.current) return;
+          if (res.ok) {
+            const data = (await res.json()) as WeatherData;
+            if (seq !== weatherSeqRef.current) return;
+            const fresh: WeatherData = {
+              ...data,
+              latitude: latNum,
+              longitude: lonNum,
+              cityName,
+              isFallback: false,
+            };
+            setWeather(fresh);
+            setWeatherError(null);
+            const nextCache = readWeatherCityCache();
+            nextCache[coordKey] = fresh;
+            writeWeatherCityCache(nextCache);
+            persistSetDebounced(STORAGE_LAST_WEATHER, JSON.stringify(fresh), 300);
+            return;
           }
         }
-      })
-      .catch(() => {});
 
-    return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+        // Direct HTTPS fallback (used by standalone Android APK and if backend proxy is unavailable)
+        const directUrl =
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+          `&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,precipitation,rain,showers,weather_code,wind_speed_10m` +
+          `&hourly=temperature_2m,precipitation_probability,precipitation,rain,showers,weather_code,is_day` +
+          `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max` +
+          `&forecast_days=7&timezone=auto`;
+        const directRes = await fetchWithTimeout(directUrl, 10_000, controller.signal);
+        if (seq !== weatherSeqRef.current) return;
+        if (!directRes.ok) throw new Error('Direct weather API failed');
+        const raw = (await directRes.json()) as Record<string, unknown>;
+        if (seq !== weatherSeqRef.current) return;
+        const fresh = buildWeatherFromOpenMeteo(raw, cityName, latNum, lonNum);
+        setWeather(fresh);
+        setWeatherError(null);
+        const nextCache = readWeatherCityCache();
+        nextCache[coordKey] = fresh;
+        writeWeatherCityCache(nextCache);
+        persistSetDebounced(STORAGE_LAST_WEATHER, JSON.stringify(fresh), 300);
+      } catch {
+        if (controller.signal.aborted || seq !== weatherSeqRef.current) return;
+        setWeather((prev) =>
+          prev &&
+          prev.latitude !== undefined &&
+          prev.longitude !== undefined &&
+          buildCoordKey(prev.latitude, prev.longitude) === coordKey
+            ? { ...prev, isFallback: true }
+            : cachedForCity
+              ? { ...cachedForCity, cityName, isFallback: true }
+              : null,
+        );
+        setWeatherError(
+          config.language === 'ar'
+            ? 'تعذّر تحديث الطقس من المصدر الآن. تحقّق من الاتصال أو أعد المحاولة.'
+            : 'Unable to fetch live weather right now. Check connection and retry.',
+        );
+      } finally {
+        if (seq === weatherSeqRef.current) {
+          setWeatherLoading(false);
+        }
+      }
+    },
+    [
+      config.prayer.latitude,
+      config.prayer.longitude,
+      config.prayer.manualCityName,
+      config.language,
+      isEmbeddedApk,
+    ],
+  );
 
-  // Fetch real weather whenever coordinates change (via backend proxy or direct HTTPS in standalone APK)
-  const refreshWeather = useCallback(async () => {
-    const isEmbeddedApk = window.location.hostname === 'appassets.driveos.local';
-    const mapWmo = (code: number) => {
-      if (code === 0) return { ar: 'صحو', en: 'Clear sky' };
-      if (code === 1 || code === 2) return { ar: 'غائم جزئياً', en: 'Partly cloudy' };
-      if (code === 3) return { ar: 'غائم', en: 'Overcast' };
-      if (code === 45 || code === 48) return { ar: 'ضباب / عالق', en: 'Fog / Mist' };
-      if (code >= 51 && code <= 57) return { ar: 'رذاذ خفيف', en: 'Drizzle' };
-      if (code >= 61 && code <= 65) return { ar: 'أمطار', en: 'Rain' };
-      if (code >= 66 && code <= 67) return { ar: 'مطر متجمد', en: 'Freezing rain' };
-      if (code >= 71 && code <= 77) return { ar: 'ثلوج', en: 'Snow' };
-      if (code >= 80 && code <= 82) return { ar: 'زخات مطر', en: 'Rain showers' };
-      if (code >= 95) return { ar: 'عاصفة رعدية', en: 'Thunderstorm' };
-      return { ar: 'مستقر', en: 'Fair' };
-    };
+  // Sync live AlAdhan prayer times with AbortController + local cache + instant offline math fallback
+  const refreshPrayerTimings = useCallback(async () => {
+    const latNum = config.prayer.latitude;
+    const lonNum = config.prayer.longitude;
+    const coordKey = buildCoordKey(latNum, lonNum);
+    const dateKey = buildAladhanDateKey(new Date());
+    const cacheKey = `${coordKey},${dateKey},${config.prayer.method},${config.prayer.asrSchool}`;
 
-    const lat = encodeURIComponent(config.prayer.latitude);
-    const lon = encodeURIComponent(config.prayer.longitude);
+    const cache = readAladhanCache();
+    if (cache[cacheKey]) {
+      setLivePrayerTimings(cache[cacheKey]);
+      return;
+    }
 
-    setWeatherLoading(true);
+    setLivePrayerTimings((prev) =>
+      prev &&
+      prev.coordKey === coordKey &&
+      prev.dateKey === dateKey &&
+      prev.method === config.prayer.method &&
+      prev.asrSchool === config.prayer.asrSchool
+        ? prev
+        : null,
+    );
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    prayerAbortRef.current?.abort();
+    const controller = new AbortController();
+    prayerAbortRef.current = controller;
+    const seq = ++prayerSeqRef.current;
+
     try {
       if (!isEmbeddedApk) {
-        const res = await fetch(`/api/weather?lat=${lat}&lon=${lon}`);
+        const res = await fetchWithTimeout(
+          `/api/prayer-times?lat=${encodeURIComponent(latNum)}&lon=${encodeURIComponent(lonNum)}&method=${encodeURIComponent(config.prayer.method)}&school=${encodeURIComponent(config.prayer.asrSchool)}&date=${encodeURIComponent(dateKey)}`,
+          9_000,
+          controller.signal,
+        );
+        if (seq !== prayerSeqRef.current) return;
         if (res.ok) {
-          const data = await res.json();
-          const fresh: WeatherData = {
-            ...data,
-            cityName: config.prayer.manualCityName,
-            isFallback: false,
+          const json = (await res.json()) as {
+            source?: string;
+            methodName?: string;
+            timezone?: string;
+            timings?: Record<PrayerNameKey, string>;
+            fetchedAt?: string;
           };
-          setWeather(fresh);
-          persistSet(STORAGE_LAST_WEATHER, JSON.stringify(fresh));
-          return;
+          if (json.timings?.fajr && json.timings?.maghrib) {
+            const entry: LivePrayerTimings = {
+              source: json.source || 'AlAdhan API',
+              methodName: json.methodName,
+              timezone: json.timezone,
+              dateKey,
+              coordKey,
+              method: config.prayer.method,
+              asrSchool: config.prayer.asrSchool,
+              timings: json.timings,
+              fetchedAt: json.fetchedAt || new Date().toISOString(),
+            };
+            setLivePrayerTimings(entry);
+            const nextCache = readAladhanCache();
+            nextCache[cacheKey] = entry;
+            writeAladhanCache(nextCache);
+            return;
+          }
         }
       }
 
-      // Direct HTTPS fallback (used by standalone Android APK and if backend proxy fails)
-      const directRes = await fetch(
-        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`,
+      const aladhanMethod = ALADHAN_METHOD_MAP[config.prayer.method] ?? 4;
+      const schoolParam = config.prayer.asrSchool === 'hanafi' ? 1 : 0;
+      const directRes = await fetchWithTimeout(
+        `https://api.aladhan.com/v1/timings/${dateKey}?latitude=${encodeURIComponent(latNum)}&longitude=${encodeURIComponent(lonNum)}&method=${aladhanMethod}&school=${schoolParam}`,
+        9_000,
+        controller.signal,
       );
-      if (!directRes.ok) throw new Error('Direct weather API failed');
-      const raw = await directRes.json();
-      const current = raw.current || {};
-      const code = Number(current.weather_code ?? 0);
-      const labels = mapWmo(code);
-      const fresh: WeatherData = {
-        temperatureC: Number(current.temperature_2m ?? 0),
-        humidityPct: Number(current.relative_humidity_2m ?? 0),
-        windKmh: Number(current.wind_speed_10m ?? 0),
-        conditionCode: code,
-        conditionAr: labels.ar,
-        conditionEn: labels.en,
-        fetchedAt: new Date().toISOString(),
-        isFallback: false,
-        cityName: config.prayer.manualCityName,
+      if (seq !== prayerSeqRef.current || !directRes.ok) return;
+      const json = (await directRes.json()) as {
+        data?: {
+          timings?: Record<string, string>;
+          meta?: { timezone?: string; method?: { name?: string } };
+        };
       };
-      setWeather(fresh);
-      persistSet(STORAGE_LAST_WEATHER, JSON.stringify(fresh));
+      const t = json?.data?.timings;
+      if (!t?.Fajr || !t?.Dhuhr || !t?.Asr || !t?.Maghrib || !t?.Isha) return;
+      const clean = (v?: string) => (v || '').split(' ')[0].trim();
+      const entry: LivePrayerTimings = {
+        source: 'AlAdhan API',
+        methodName: json?.data?.meta?.method?.name,
+        timezone: json?.data?.meta?.timezone,
+        dateKey,
+        coordKey,
+        method: config.prayer.method,
+        asrSchool: config.prayer.asrSchool,
+        timings: {
+          fajr: clean(t.Fajr),
+          sunrise: clean(t.Sunrise),
+          dhuhr: clean(t.Dhuhr),
+          asr: clean(t.Asr),
+          maghrib: clean(t.Maghrib),
+          isha: clean(t.Isha),
+        },
+        fetchedAt: new Date().toISOString(),
+      };
+      setLivePrayerTimings(entry);
+      const nextCache = readAladhanCache();
+      nextCache[cacheKey] = entry;
+      writeAladhanCache(nextCache);
     } catch {
-      // Keep last cached weather marked as offline fallback
-      setWeather((prev) => (prev ? { ...prev, isFallback: true } : null));
-    } finally {
-      setWeatherLoading(false);
+      // Offline astronomical prayer math handles fallback transparently
     }
-  }, [config.prayer.latitude, config.prayer.longitude, config.prayer.manualCityName]);
+  }, [
+    config.prayer.latitude,
+    config.prayer.longitude,
+    config.prayer.method,
+    config.prayer.asrSchool,
+    isEmbeddedApk,
+  ]);
 
   useEffect(() => {
-    refreshWeather();
-  }, [refreshWeather]);
+    refreshWeather(false);
+    refreshPrayerTimings();
+    return () => {
+      weatherAbortRef.current?.abort();
+      prayerAbortRef.current?.abort();
+    };
+  }, [refreshWeather, refreshPrayerTimings]);
+
+  // Auto-refresh on connectivity recovery + gentle 15-min visible-tab interval
+  useEffect(() => {
+    const onOnline = () => {
+      refreshWeather(false);
+      refreshPrayerTimings();
+    };
+    window.addEventListener('online', onOnline);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        refreshWeather(false);
+        refreshPrayerTimings();
+      }
+    }, 15 * 60_000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(id);
+    };
+  }, [refreshWeather, refreshPrayerTimings]);
 
   const navigate = (next: AppView) => {
     setView(next);
     setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
   };
 
   const applyTheme = (theme: ThemePreset) => {
@@ -343,51 +664,77 @@ function DriveOsApp() {
   };
 
   const handleSaveNamedDesign = (name: string) => {
-    const newId = `design_${Date.now()}`;
     const saved: DriveDesignConfig = {
       ...config,
-      id: newId,
+      id: `design_${Date.now()}`,
       name,
       updatedAt: new Date().toISOString(),
     };
     setConfig(saved);
     setSavedDesigns((prev) => [saved, ...prev]);
-    if (user) {
-      saveDesignToCloud(saved)
-        .then((rec) => setCloudDesigns((prev) => [rec, ...prev.filter((x) => x.id !== rec.id)]))
-        .catch(() => {});
-    }
   };
 
-  const handleSignIn = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      console.error('Google Sign-In error:', error);
-    }
+  const handleAddCustomTheme = (theme: ThemePreset) => {
+    setThemes((prev) => {
+      const next = [...prev, theme];
+      const customOnly = next.filter((t) => !THEME_PRESETS.some((p) => p.id === t.id));
+      persistSet(STORAGE_CUSTOM_THEMES, JSON.stringify(customOnly));
+      return next;
+    });
   };
 
-  const handleSignOut = async () => {
-    await signOut(auth);
+  const handleDeleteTheme = (id: string) => {
+    setThemes((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      const customOnly = next.filter((t) => !THEME_PRESETS.some((p) => p.id === t.id));
+      persistSet(STORAGE_CUSTOM_THEMES, JSON.stringify(customOnly));
+      return next;
+    });
+  };
+
+  const handleAddCustomDhikr = (entry: DhikrEntry) => {
+    setAdhkarLibrary((prev) => {
+      const next = [...prev, entry];
+      const customOnly = next.filter((a) => !INITIAL_ADHKAR_LIBRARY.some((p) => p.id === a.id));
+      persistSet(STORAGE_CUSTOM_ADHKAR, JSON.stringify(customOnly));
+      return next;
+    });
+  };
+
+  const handleDeleteDhikr = (id: string) => {
+    setAdhkarLibrary((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      const customOnly = next.filter((a) => !INITIAL_ADHKAR_LIBRARY.some((p) => p.id === a.id));
+      persistSet(STORAGE_CUSTOM_ADHKAR, JSON.stringify(customOnly));
+      return next;
+    });
   };
 
   const handleResetAllData = () => {
     persistRemove(STORAGE_ACTIVE_CONFIG);
     persistRemove(STORAGE_SAVED_DESIGNS);
     persistRemove(STORAGE_FAVORITE_THEMES);
+    persistRemove(STORAGE_CUSTOM_THEMES);
+    persistRemove(STORAGE_CUSTOM_ADHKAR);
     persistRemove(STORAGE_LAST_WEATHER);
+    persistRemove(STORAGE_WEATHER_BY_CITY);
+    persistRemove(STORAGE_ALADHAN_CACHE);
     persistRemove('driveos_adhkar_queue_v1');
     persistRemove('driveos_last_dhikr_v1');
     persistRemove('driveos_timed_adhkar_progress_v1');
     persistRemove('driveos_radio_last_station_v1');
     persistRemove('driveos_radio_favorites_v1');
     persistRemove('driveos_radio_volume_v1');
+    persistRemove('driveos_native_fm_favorites_v1');
+    persistRemove('driveos_native_fm_last_id_v1');
     setConfig(DEFAULT_DESIGN_CONFIG);
     setSavedDesigns([]);
     setFavoriteThemes(['mercedes-luxury', 'gold-edition']);
+    setThemes(THEME_PRESETS);
+    setAdhkarLibrary(INITIAL_ADHKAR_LIBRARY);
   };
 
-  // Fullscreen live car cockpit mode
+  // Fullscreen live car cockpit mode (100% open & free on both web and APK!)
   if (view === 'cockpit') {
     return (
       <LiveCockpitScreen
@@ -395,7 +742,10 @@ function DriveOsApp() {
         adhkarLibrary={adhkarLibrary}
         weather={weather}
         weatherLoading={weatherLoading}
-        onRefreshWeather={refreshWeather}
+        weatherError={weatherError}
+        livePrayerTimings={livePrayerTimings}
+        gpsState={gpsState}
+        onRefreshWeather={() => refreshWeather(true)}
         fullscreenMode
         onExitFullscreen={() => navigate('home')}
         onOpenSettings={() => navigate('settings')}
@@ -430,10 +780,9 @@ function DriveOsApp() {
         config.androidPrefs.tvRemoteMode ? 'tv-mode' : ''
       }`}
     >
-      {/* Top Bar Contract: 3 clean zones — Wordmark | 5 nav links | 1 primary CTA */}
+      {/* Clean Top Bar: Wordmark | 5 nav links | Free Launch CTA */}
       <header className="sticky top-0 z-40 border-b border-white/8 bg-[#060709]/85 backdrop-blur-xl">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand wordmark */}
           <button
             type="button"
             onClick={() => navigate('home')}
@@ -443,7 +792,6 @@ function DriveOsApp() {
             DRIVE OS
           </button>
 
-          {/* Zone 2: 5 concise single-line nav links */}
           <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
             {navItems.map((item) => {
               const active = item.id === 'download' ? isDownloadGroup : view === item.id;
@@ -464,8 +812,15 @@ function DriveOsApp() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action + mobile menu button */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('settings')}
+              className="hidden sm:inline-flex items-center px-3 py-2 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-medium text-zinc-200 hover:bg-white/[0.12] whitespace-nowrap shrink-0 transition-colors"
+            >
+              {lang === 'ar' ? 'الإعدادات' : 'Settings'}
+            </button>
+
             <button
               type="button"
               onClick={() => navigate('cockpit')}
@@ -487,7 +842,6 @@ function DriveOsApp() {
           </div>
         </div>
 
-        {/* Mobile Menu Drawer */}
         {mobileMenuOpen && (
           <div className="md:hidden border-t border-white/10 bg-[#090B0F] px-4 py-4 space-y-2">
             {navItems.map((item) => (
@@ -507,13 +861,13 @@ function DriveOsApp() {
                 {lang === 'ar' ? 'الإعدادات' : 'Settings'}
               </button>
               <button type="button" onClick={() => navigate('account')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
-                {lang === 'ar' ? 'الحساب' : 'Account'}
+                {lang === 'ar' ? 'التصاميم' : 'Designs'}
               </button>
               <button type="button" onClick={() => navigate('guide')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
                 {lang === 'ar' ? 'شرح التثبيت' : 'Guide'}
               </button>
               <button type="button" onClick={() => navigate('admin')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
-                {lang === 'ar' ? 'الإدارة' : 'Admin'}
+                {lang === 'ar' ? 'المحتوى' : 'Content'}
               </button>
             </div>
             <button
@@ -528,7 +882,7 @@ function DriveOsApp() {
         )}
       </header>
 
-      {/* Main Viewport */}
+      {/* Main Viewport — 100% open without login or payment gates */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 md:pt-8">
         {view === 'home' && (
           <HomeView
@@ -537,7 +891,8 @@ function DriveOsApp() {
             adhkarLibrary={adhkarLibrary}
             weather={weather}
             weatherLoading={weatherLoading}
-            onRefreshWeather={refreshWeather}
+            weatherError={weatherError}
+            onRefreshWeather={() => refreshWeather(true)}
             onNavigate={navigate}
             onApplyTheme={applyTheme}
           />
@@ -577,7 +932,7 @@ function DriveOsApp() {
             adhkarLibrary={adhkarLibrary}
             weather={weather}
             weatherLoading={weatherLoading}
-            onRefreshWeather={refreshWeather}
+            onRefreshWeather={() => refreshWeather(true)}
             onUpdateConfig={setConfig}
             onSaveNamedDesign={handleSaveNamedDesign}
             onImportConfig={(imported) => setConfig(imported)}
@@ -597,6 +952,7 @@ function DriveOsApp() {
         {view === 'settings' && (
           <SettingsView
             config={config}
+            gpsState={gpsState}
             onUpdateConfig={setConfig}
             onResetAllData={handleResetAllData}
           />
@@ -605,12 +961,7 @@ function DriveOsApp() {
         {view === 'account' && (
           <AccountView
             config={config}
-            user={user}
-            authReady={authReady}
             localDesigns={savedDesigns}
-            cloudDesigns={cloudDesigns}
-            onSignIn={handleSignIn}
-            onSignOut={handleSignOut}
             onLoadDesign={(d) => {
               setConfig(d);
               navigate('designer');
@@ -618,13 +969,9 @@ function DriveOsApp() {
             onDeleteLocalDesign={(id) =>
               setSavedDesigns((prev) => prev.filter((d) => d.id !== id))
             }
-            onSyncDesignToCloud={async (d) => {
-              const rec = await saveDesignToCloud(d);
-              setCloudDesigns((prev) => [rec, ...prev.filter((x) => x.id !== rec.id)]);
-            }}
-            onDeleteCloudDesign={async (id) => {
-              await deleteDesignFromCloud(id);
-              setCloudDesigns((prev) => prev.filter((c) => c.id !== id));
+            onImportDesign={(d) => {
+              setConfig(d);
+              setSavedDesigns((prev) => [d, ...prev.filter((x) => x.id !== d.id)]);
             }}
           />
         )}
@@ -632,31 +979,12 @@ function DriveOsApp() {
         {view === 'admin' && (
           <AdminView
             config={config}
-            user={user}
             themes={themes}
             adhkarLibrary={adhkarLibrary}
-            release={release}
-            onSignIn={handleSignIn}
-            onAddTheme={async (theme) => {
-              await upsertCloudTheme(theme);
-              setThemes((prev) => [...prev, theme]);
-            }}
-            onDeleteTheme={async (id) => {
-              await deleteCloudTheme(id).catch(() => {});
-              setThemes((prev) => prev.filter((t) => t.id !== id));
-            }}
-            onAddDhikr={async (entry) => {
-              await upsertCloudDhikr(entry);
-              setAdhkarLibrary((prev) => [...prev, entry]);
-            }}
-            onDeleteDhikr={async (id) => {
-              await deleteCloudDhikr(id).catch(() => {});
-              setAdhkarLibrary((prev) => prev.filter((a) => a.id !== id));
-            }}
-            onUpdateRelease={async (rel) => {
-              await upsertCloudRelease(rel);
-              setRelease(rel);
-            }}
+            onAddTheme={handleAddCustomTheme}
+            onDeleteTheme={handleDeleteTheme}
+            onAddDhikr={handleAddCustomDhikr}
+            onDeleteDhikr={handleDeleteDhikr}
           />
         )}
       </main>
@@ -670,8 +998,8 @@ function DriveOsApp() {
             </div>
             <p className="text-xs text-zinc-500">
               {lang === 'ar'
-                ? 'منصة تصميم وتشغيل واجهات السيارات وشاشات العرض الذكية · جميع الحقوق محفوظة 2026'
-                : 'Smart automotive cockpit design & launcher platform · © 2026 DRIVE OS'}
+                ? 'منصة مجانية بالكامل لتصميم وتشغيل واجهات السيارات وشاشات العرض الذكية · 2026'
+                : 'Free smart automotive cockpit design & launcher platform · © 2026 DRIVE OS'}
             </p>
           </div>
 
@@ -686,10 +1014,10 @@ function DriveOsApp() {
               {lang === 'ar' ? 'الإعدادات' : 'Settings'}
             </button>
             <button type="button" onClick={() => navigate('account')} className="hover:text-white transition-colors">
-              {lang === 'ar' ? 'الحساب والتصاميم' : 'Account'}
+              {lang === 'ar' ? 'التصاميم المحفوظة' : 'Saved Designs'}
             </button>
             <button type="button" onClick={() => navigate('admin')} className="hover:text-white transition-colors">
-              {lang === 'ar' ? 'الإدارة' : 'Admin'}
+              {lang === 'ar' ? 'إدارة المحتوى' : 'Content'}
             </button>
             <button
               type="button"

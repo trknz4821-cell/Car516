@@ -1,44 +1,75 @@
 import React, { useState } from 'react';
-import { User } from 'firebase/auth';
-import { Cloud, Copy, LogIn, LogOut, Play, Trash2 } from 'lucide-react';
+import { Copy, Download, Play, Trash2, Upload } from 'lucide-react';
 import { DriveDesignConfig } from '../../types/driveos';
-import { CloudDesignRecord } from '../../firebase/firestoreService';
 import { generatePairingCode } from '../../utils/designSync';
 
 interface AccountViewProps {
   config: DriveDesignConfig;
-  user: User | null;
-  authReady: boolean;
   localDesigns: DriveDesignConfig[];
-  cloudDesigns: CloudDesignRecord[];
-  onSignIn: () => Promise<void>;
-  onSignOut: () => Promise<void>;
   onLoadDesign: (design: DriveDesignConfig) => void;
   onDeleteLocalDesign: (id: string) => void;
-  onSyncDesignToCloud: (design: DriveDesignConfig) => Promise<void>;
-  onDeleteCloudDesign: (id: string) => Promise<void>;
+  onImportDesign: (design: DriveDesignConfig) => void;
 }
 
 export const AccountView: React.FC<AccountViewProps> = ({
   config,
-  user,
-  authReady,
   localDesigns,
-  cloudDesigns,
-  onSignIn,
-  onSignOut,
   onLoadDesign,
   onDeleteLocalDesign,
-  onSyncDesignToCloud,
-  onDeleteCloudDesign,
+  onImportDesign,
 }) => {
   const lang = config.language;
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const flash = (text: string) => {
+    setError(null);
+    setMessage(text);
+    window.setTimeout(() => setMessage(null), 2800);
+  };
 
   const handleCopyCode = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
-    setMessage(lang === 'ar' ? `تم نسخ رمز الربط ${code}` : `Copied pairing code ${code}`);
-    window.setTimeout(() => setMessage(null), 2500);
+    flash(lang === 'ar' ? `تم نسخ رمز الربط ${code}` : `Copied pairing code ${code}`);
+  };
+
+  const handleExportActive = () => {
+    try {
+      const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `drive-os-design-${config.id}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      flash(lang === 'ar' ? 'تم تصدير التصميم الحالي بصيغة JSON.' : 'Exported active design JSON.');
+    } catch {
+      setError(lang === 'ar' ? 'تعذر تصدير الملف.' : 'Export failed.');
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as DriveDesignConfig;
+      if (!parsed || !parsed.prayer || !parsed.adhkar || !Array.isArray(parsed.apps)) {
+        throw new Error('invalid');
+      }
+      onImportDesign(parsed);
+      flash(lang === 'ar' ? 'تم استيراد التصميم وتطبيقه بنجاح.' : 'Design imported and applied.');
+    } catch {
+      setError(
+        lang === 'ar'
+          ? 'ملف JSON غير صالح. تأكد من اختيار ملف تم تصديره من DRIVE OS.'
+          : 'Invalid JSON file.',
+      );
+    } finally {
+      e.target.value = '';
+    }
   };
 
   return (
@@ -46,43 +77,31 @@ export const AccountView: React.FC<AccountViewProps> = ({
       <div className="glass-panel rounded-3xl p-6 md:p-8 flex flex-wrap items-center justify-between gap-6">
         <div className="space-y-1.5">
           <h1 className="text-3xl font-bold text-white">
-            {lang === 'ar' ? 'الحساب ومزامنة التصاميم' : 'Account & Cloud Sync'}
+            {lang === 'ar' ? 'التصاميم المحفوظة والنسخ الاحتياطي' : 'Saved Designs & Backup'}
           </h1>
           <p className="text-sm text-zinc-400">
             {lang === 'ar'
-              ? 'يمكنك استخدام DRIVE OS محلياً دون حساب، أو تسجيل الدخول عبر Google لمزامنة تصاميمك بين الموقع والتطبيق.'
-              : 'Use DRIVE OS offline locally without an account, or sign in with Google to sync designs across devices.'}
+              ? 'جميع مميزات DRIVE OS مجانية ومحفوظة مباشرة على جهازك بدون الحاجة لأي حساب أو تسجيل دخول.'
+              : 'All DRIVE OS features are completely free and stored locally on your device without needing any account.'}
           </p>
         </div>
 
-        {!authReady ? (
-          <span className="text-xs text-zinc-400">...</span>
-        ) : user ? (
-          <div className="flex items-center gap-4">
-            <div className="text-end">
-              <div className="text-sm font-semibold text-white">{user.displayName || user.email}</div>
-              <div className="text-xs text-zinc-400">{user.email}</div>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-xs font-medium text-white hover:bg-white/16"
-            >
-              <LogOut size={14} />
-              <span>{lang === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}</span>
-            </button>
-          </div>
-        ) : (
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={onSignIn}
-            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold text-white"
+            onClick={handleExportActive}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-white"
             style={{ backgroundColor: config.accentColor }}
           >
-            <LogIn size={16} />
-            <span>{lang === 'ar' ? 'تسجيل الدخول بـ Google' : 'Sign in with Google'}</span>
+            <Download size={14} />
+            <span>{lang === 'ar' ? 'تصدير JSON' : 'Export JSON'}</span>
           </button>
-        )}
+          <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-semibold text-white cursor-pointer">
+            <Upload size={14} />
+            <span>{lang === 'ar' ? 'استيراد JSON' : 'Import JSON'}</span>
+            <input type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
+          </label>
+        </div>
       </div>
 
       {message && (
@@ -90,17 +109,23 @@ export const AccountView: React.FC<AccountViewProps> = ({
           {message}
         </div>
       )}
+      {error && (
+        <div className="px-4 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-rose-200 text-xs">
+          {error}
+        </div>
+      )}
 
-      {/* Local Saved Designs */}
       <section className="space-y-4">
         <h2 className="text-xl font-bold text-white">
-          {lang === 'ar' ? `تصاميمك المحفوظة محلياً (${localDesigns.length})` : `Local Saved Designs (${localDesigns.length})`}
+          {lang === 'ar'
+            ? `تصاميمك المحفوظة محلياً (${localDesigns.length})`
+            : `Local Saved Designs (${localDesigns.length})`}
         </h2>
 
         {localDesigns.length === 0 ? (
           <div className="glass-panel rounded-2xl p-8 text-center text-sm text-zinc-400">
             {lang === 'ar'
-              ? 'لم تحفظ أي تصميم بعد. افتح «مصمم الشاشات» واضغط «حفظ التصميم».'
+              ? 'لم تحفظ أي تصميم بعد. افتح «المصمم» واضغط «حفظ التصميم» للاحتفاظ بتصميمك هنا.'
               : 'No saved designs yet. Open Screen Designer and click Save Design.'}
           </div>
         ) : (
@@ -143,21 +168,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
                       <Play size={13} />
                       <span>{lang === 'ar' ? 'فتح التصميم' : 'Load'}</span>
                     </button>
-                    {user && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onSyncDesignToCloud(d);
-                          setMessage(
-                            lang === 'ar' ? `تمت مزامنة «${d.name}» مع السحابة.` : `Synced "${d.name}" to cloud.`,
-                          );
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14"
-                      >
-                        <Cloud size={13} />
-                        <span>{lang === 'ar' ? 'رفع للسحابة' : 'Sync'}</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => onDeleteLocalDesign(d.id)}
@@ -173,52 +183,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </div>
         )}
       </section>
-
-      {/* Cloud Synced Designs */}
-      {user && (
-        <section className="space-y-4">
-          <h2 className="text-xl font-bold text-white">
-            {lang === 'ar' ? `تصاميمك المتزامنة سحابياً (${cloudDesigns.length})` : `Cloud Synced Designs (${cloudDesigns.length})`}
-          </h2>
-          {cloudDesigns.length === 0 ? (
-            <div className="glass-panel rounded-2xl p-8 text-center text-sm text-zinc-400">
-              {lang === 'ar'
-                ? 'لا توجد تصاميم مرفوعة في حسابك السحابي بعد.'
-                : 'No designs synced to your cloud account yet.'}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {cloudDesigns.map((rec) => (
-                <div key={rec.id} className="glass-panel rounded-2xl p-5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="font-bold text-white">{rec.name}</div>
-                    <div className="text-xs text-zinc-400 font-display-num mt-0.5">
-                      {rec.pairingCode}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onLoadDesign(rec.config)}
-                      className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-white/12 text-white hover:bg-white/18"
-                    >
-                      {lang === 'ar' ? 'استعادة' : 'Restore'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteCloudDesign(rec.id)}
-                      aria-label={`Delete cloud ${rec.name}`}
-                      className="p-2 rounded-lg text-zinc-400 hover:text-rose-400"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
     </div>
   );
 };

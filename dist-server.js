@@ -782,16 +782,23 @@ var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var PORT = Number(process.env.PORT) || 3e3;
 var isProd = process.env.NODE_ENV === "production";
+var RELEASES_DIR = path.resolve(__dirname, "releases");
 var PRIVATE_DIR = path.resolve(__dirname, "private");
 var APK_FILE_NAME = "DRIVE-OS.apk";
-var APK_PATH = path.join(PRIVATE_DIR, APK_FILE_NAME);
+var RELEASES_APK_PATH = path.join(RELEASES_DIR, APK_FILE_NAME);
+var PRIVATE_APK_PATH = path.join(PRIVATE_DIR, APK_FILE_NAME);
 var APK_META = {
-  version: "2.0.0",
-  versionCode: 8,
+  version: "2.0.1",
+  versionCode: 9,
   packageName: "com.driveos.launcher",
-  minAndroid: "Android 8.0 (API 26)+",
+  minAndroid: "Android 5.0 (API 21)+",
   targetAndroid: "Android 14 (API 34)"
 };
+function resolveApkPath() {
+  if (fs.existsSync(RELEASES_APK_PATH)) return RELEASES_APK_PATH;
+  if (fs.existsSync(PRIVATE_APK_PATH)) return PRIVATE_APK_PATH;
+  return null;
+}
 var cachedApkKey = "";
 var cachedApkResult = null;
 function formatBytes(bytes) {
@@ -821,8 +828,10 @@ function detectApkSigningBlockV2V3(buffer) {
   return sizeHeader === sizeFooter;
 }
 async function verifyLocalApk() {
-  if (!fs.existsSync(APK_PATH)) {
+  const apkPath = resolveApkPath();
+  if (!apkPath) {
     return {
+      resolvedPath: null,
       available: false,
       verified: false,
       fileName: APK_FILE_NAME,
@@ -837,16 +846,18 @@ async function verifyLocalApk() {
       signed: false,
       signatureScheme: "",
       updatedAt: "",
-      error: "APK file not found"
+      downloadUrl: "/api/download/apk",
+      directUrl: `/download/${APK_FILE_NAME}`,
+      error: "APK file not found on server"
     };
   }
-  const stat = fs.statSync(APK_PATH);
-  const cacheKey = `${stat.size}:${stat.mtimeMs}`;
+  const stat = fs.statSync(apkPath);
+  const cacheKey = `${apkPath}:${stat.size}:${stat.mtimeMs}`;
   if (cachedApkResult && cachedApkKey === cacheKey) {
-    return cachedApkResult;
+    return { ...cachedApkResult, resolvedPath: apkPath };
   }
   try {
-    const buffer = fs.readFileSync(APK_PATH);
+    const buffer = fs.readFileSync(apkPath);
     const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
     const zip = await JSZip.loadAsync(buffer);
     const hasManifest = Boolean(zip.file("AndroidManifest.xml"));
@@ -874,13 +885,16 @@ async function verifyLocalApk() {
       signed,
       signatureScheme,
       updatedAt: stat.mtime.toISOString(),
+      downloadUrl: "/api/download/apk",
+      directUrl: `/download/${APK_FILE_NAME}`,
       ...verified ? {} : { error: "APK integrity or signature check failed" }
     };
     cachedApkKey = cacheKey;
     cachedApkResult = result;
-    return result;
+    return { ...result, resolvedPath: apkPath };
   } catch (error) {
     return {
+      resolvedPath: apkPath,
       available: false,
       verified: false,
       fileName: APK_FILE_NAME,
@@ -895,6 +909,8 @@ async function verifyLocalApk() {
       signed: false,
       signatureScheme: "",
       updatedAt: stat.mtime.toISOString(),
+      downloadUrl: "/api/download/apk",
+      directUrl: `/download/${APK_FILE_NAME}`,
       error: error instanceof Error ? error.message : "Failed to inspect APK"
     };
   }
@@ -935,31 +951,51 @@ async function startServer() {
     });
   });
   app.get("/api/apk-status", async (_req, res) => {
-    const status = await verifyLocalApk();
+    const { resolvedPath: _ignored, ...status } = await verifyLocalApk();
     res.setHeader("Cache-Control", "no-store");
     res.json(status);
   });
   const streamFreeApk = async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`apk:${ip}`, 20, 6e4)) {
-      res.status(429).json({ error: "Too many download requests. Please try again in a minute." });
-      return;
+    if (req.method !== "HEAD") {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`apk:${ip}`, 40, 6e4)) {
+        res.status(429).json({
+          error: "Too many download requests. Please try again in a minute."
+        });
+        return;
+      }
     }
     const status = await verifyLocalApk();
-    if (!status.verified) {
-      res.status(404).json({ error: "DRIVE-OS.apk is not available right now." });
+    if (!status.verified || !status.resolvedPath) {
+      res.status(404).json({
+        error: status.error || "DRIVE-OS.apk is not available right now."
+      });
+      return;
+    }
+    res.setHeader("Content-Type", "application/vnd.android.package-archive");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${APK_FILE_NAME}"; filename*=UTF-8''${APK_FILE_NAME}`
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
+    res.setHeader("X-APK-SHA256", status.sha256);
+    res.setHeader("X-APK-Version", status.version);
+    res.setHeader(
+      "Access-Control-Expose-Headers",
+      "Content-Disposition, Content-Length, X-APK-SHA256, X-APK-Version"
+    );
+    if (req.method === "HEAD") {
+      res.setHeader("Content-Length", String(status.sizeBytes));
+      res.status(200).end();
       return;
     }
     res.sendFile(
-      APK_PATH,
+      status.resolvedPath,
       {
         acceptRanges: true,
-        headers: {
-          "Content-Type": "application/vnd.android.package-archive",
-          "Content-Disposition": `attachment; filename="${APK_FILE_NAME}"`,
-          "X-Content-Type-Options": "nosniff",
-          "Cache-Control": "no-cache"
-        }
+        dotfiles: "ignore"
       },
       (err) => {
         if (err && !res.headersSent) {
@@ -968,9 +1004,15 @@ async function startServer() {
       }
     );
   };
-  app.get("/api/download/apk", streamFreeApk);
-  app.get("/download/DRIVE-OS.apk", streamFreeApk);
-  app.get("/api/download/DRIVE-OS.apk", streamFreeApk);
+  for (const route of [
+    "/api/download/apk",
+    "/api/download/DRIVE-OS.apk",
+    "/download/DRIVE-OS.apk",
+    "/DRIVE-OS.apk"
+  ]) {
+    app.get(route, streamFreeApk);
+    app.head(route, streamFreeApk);
+  }
   const weatherCache = /* @__PURE__ */ new Map();
   const weatherInFlight = /* @__PURE__ */ new Map();
   const prayerCache = /* @__PURE__ */ new Map();

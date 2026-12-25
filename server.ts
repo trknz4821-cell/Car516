@@ -21,10 +21,10 @@ const APK_FILE_NAME = 'DRIVE-OS.apk';
 const RELEASES_APK_PATH = path.join(RELEASES_DIR, APK_FILE_NAME);
 const PRIVATE_APK_PATH = path.join(PRIVATE_DIR, APK_FILE_NAME);
 const APK_META = {
-  version: '2.0.0',
-  versionCode: 8,
+  version: '2.0.1',
+  versionCode: 9,
   packageName: 'com.driveos.launcher',
-  minAndroid: 'Android 8.0 (API 26)+',
+  minAndroid: 'Android 5.0 (API 21)+',
   targetAndroid: 'Android 14 (API 34)',
 };
 

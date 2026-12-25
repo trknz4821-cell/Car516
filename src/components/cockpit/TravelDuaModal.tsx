@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Minus, Plus, RotateCcw, Square, Volume2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Minus, Plus, X } from 'lucide-react';
 import { TRAVEL_DUA_AUTHENTIC } from '../../data/adhkar';
+import { TRAVEL_AUDIO_IDS } from '../../data/audioCatalog';
+import { splitIntoHighlightClauses } from '../../utils/recitationMatcher';
+import { LuxuryAudioPlayer } from './LuxuryAudioPlayer';
 
 interface TravelDuaModalProps {
   open: boolean;
@@ -14,188 +17,199 @@ export const TravelDuaModal: React.FC<TravelDuaModalProps> = ({
   open,
   onClose,
   lang,
-  autoReadAloud = false,
   accentColor,
 }) => {
-  const [speaking, setSpeaking] = useState(false);
-  const [speechNote, setSpeechNote] = useState<string | null>(null);
   const [fontScale, setFontScale] = useState<number>(1);
+  const [activeClip, setActiveClip] = useState<'travel-dua' | 'travel-dua-return'>('travel-dua');
+  const [activeClauseIdx, setActiveClauseIdx] = useState<number | null>(null);
 
-  const stopSpeech = () => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setSpeaking(false);
-  };
-
-  const playSpeech = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setSpeechNote(
-        lang === 'ar'
-          ? 'هذا المتصفح لا يدعم قراءة الصوت تلقائياً.'
-          : 'This browser does not support speech synthesis.',
-      );
-      return;
-    }
-    stopSpeech();
-    setSpeechNote(null);
-    const utterance = new SpeechSynthesisUtterance(TRAVEL_DUA_AUTHENTIC.fullTextAr);
-    utterance.lang = 'ar-SA';
-    utterance.rate = 0.88;
-    const voices = window.speechSynthesis.getVoices();
-    const arabicVoice = voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
-    if (arabicVoice) {
-      utterance.voice = arabicVoice;
-    } else {
-      setSpeechNote(
-        lang === 'ar'
-          ? 'لم يُعثر على صوت عربي مثبت في النظام؛ سيتم استخدام الصوت الافتراضي.'
-          : 'No Arabic TTS voice detected on this device; using default voice.',
-      );
-    }
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true);
-    window.speechSynthesis.speak(utterance);
-  };
-
-  useEffect(() => {
-    if (open && autoReadAloud) {
-      playSpeech();
-    }
-    if (!open) {
-      stopSpeech();
-    }
-    return () => stopSpeech();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  const mainClauses = useMemo(
+    () => splitIntoHighlightClauses(TRAVEL_DUA_AUTHENTIC.fullTextAr),
+    [],
+  );
+  const returnClauses = useMemo(
+    () => splitIntoHighlightClauses(TRAVEL_DUA_AUTHENTIC.returnTextAr),
+    [],
+  );
 
   if (!open) return null;
 
+  const isReturn = activeClip === 'travel-dua-return';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-2.5 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="travel-dua-title"
+      dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      <div className="glass-panel rounded-2xl max-w-2xl w-full p-6 md:p-8 shadow-2xl animate-fade-up">
-        <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
-          <div>
-            <h2 id="travel-dua-title" className="text-2xl font-bold text-white">
-              {lang === 'ar' ? TRAVEL_DUA_AUTHENTIC.titleAr : TRAVEL_DUA_AUTHENTIC.titleEn}
-            </h2>
-            <p className="mt-1 text-xs text-zinc-400">
-              {lang === 'ar' ? TRAVEL_DUA_AUTHENTIC.sourceAr : TRAVEL_DUA_AUTHENTIC.sourceEn}
-            </p>
+      <div className="w-full max-w-4xl max-h-[94vh] rounded-3xl bg-[#090C12] border border-white/12 shadow-2xl overflow-hidden flex flex-col">
+        {/* Compact Header */}
+        <div
+          className="px-4 md:px-5 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+          style={{
+            background: `linear-gradient(135deg, ${accentColor}26 0%, rgba(12,15,22,0.96) 72%)`,
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <div>
+              <h2 id="travel-dua-title" className="text-lg md:text-xl font-extrabold text-white leading-tight">
+                {lang === 'ar' ? TRAVEL_DUA_AUTHENTIC.titleAr : TRAVEL_DUA_AUTHENTIC.titleEn}
+              </h2>
+              <p className="text-[11px] text-zinc-300 mt-0.5">
+                {lang === 'ar' ? TRAVEL_DUA_AUTHENTIC.sourceAr : TRAVEL_DUA_AUTHENTIC.sourceEn}
+              </p>
+            </div>
+
+            {/* Switcher between Travel Dua and Return Dua */}
+            <div className="inline-flex items-center gap-1 bg-black/35 p-1 rounded-xl border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveClip('travel-dua');
+                  setActiveClauseIdx(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  !isReturn ? 'bg-white/18 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {lang === 'ar' ? 'دعاء السفر' : 'Travel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveClip('travel-dua-return');
+                  setActiveClauseIdx(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  isReturn ? 'bg-white/18 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {lang === 'ar' ? 'عند الرجوع' : 'Return'}
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setFontScale((s) => Math.max(0.85, Number((s - 0.15).toFixed(2))))}
               aria-label={lang === 'ar' ? 'تصغير الخط' : 'Decrease font size'}
-              className="p-2 rounded-lg bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] transition-colors"
+              className="w-9 h-9 rounded-xl bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] inline-flex items-center justify-center transition-colors"
             >
-              <Minus size={16} />
+              <Minus size={15} />
             </button>
-            <span className="font-display-num text-xs text-zinc-300 min-w-[42px] text-center">
+            <span className="font-display-num text-xs text-zinc-300 min-w-[38px] text-center">
               {Math.round(fontScale * 100)}%
             </span>
             <button
               type="button"
-              onClick={() => setFontScale((s) => Math.min(1.75, Number((s + 0.15).toFixed(2))))}
+              onClick={() => setFontScale((s) => Math.min(1.5, Number((s + 0.15).toFixed(2))))}
               aria-label={lang === 'ar' ? 'تكبير الخط' : 'Increase font size'}
-              className="p-2 rounded-lg bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] transition-colors"
+              className="w-9 h-9 rounded-xl bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14] inline-flex items-center justify-center transition-colors"
             >
-              <Plus size={16} />
+              <Plus size={15} />
             </button>
             <button
               type="button"
-              onClick={() => {
-                stopSpeech();
-                onClose();
-              }}
+              onClick={onClose}
               aria-label={lang === 'ar' ? 'إغلاق دعاء السفر' : 'Close Travel Dua'}
-              className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+              className="w-9 h-9 rounded-xl text-zinc-300 hover:text-white bg-white/[0.08] hover:bg-white/[0.16] inline-flex items-center justify-center transition-colors"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
           </div>
         </div>
 
-        <div className="mt-6 space-y-5 max-h-[60vh] overflow-y-auto pe-1">
-          <p
-            dir="rtl"
-            className="leading-[2.1] text-white font-semibold text-right transition-all"
-            style={{ fontSize: `${Math.round(24 * fontScale)}px` }}
-          >
-            {TRAVEL_DUA_AUTHENTIC.fullTextAr}
-          </p>
+        {/* Scrollable Authentic Text Body (compact so player + full text show above fold!) */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-5 py-3.5 space-y-3">
+          {!isReturn ? (
+            <div dir="rtl" className="rounded-2xl p-4 md:p-5 bg-white/[0.035] border border-white/12">
+              <p
+                className="leading-[1.98] text-white font-semibold text-right"
+                style={{ fontSize: `${Math.round(21 * fontScale)}px` }}
+              >
+                {mainClauses.map((clause) => {
+                  const isHighlighted = activeClauseIdx === clause.index;
+                  return (
+                    <span
+                      key={clause.index}
+                      className={`rounded-lg px-1 py-0.5 transition-colors duration-200 ${
+                        isHighlighted ? 'text-white font-bold' : ''
+                      }`}
+                      style={
+                        isHighlighted
+                          ? {
+                              backgroundColor: `${accentColor}38`,
+                              boxShadow: `0 0 0 1px ${accentColor}66`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {clause.text}{' '}
+                    </span>
+                  );
+                })}
+              </p>
+            </div>
+          ) : (
+            <div dir="rtl" className="rounded-2xl p-5 bg-white/[0.035] border border-white/12">
+              <p className="text-xs text-zinc-400 mb-2">
+                {lang === 'ar' ? 'يُقال عند الرجوع من السفر:' : 'Recited upon returning from travel:'}
+              </p>
+              <p
+                className="text-white font-semibold text-right leading-[2.05]"
+                style={{ fontSize: `${Math.round(24 * fontScale)}px` }}
+              >
+                {returnClauses.map((clause) => {
+                  const isHighlighted = activeClauseIdx === clause.index;
+                  return (
+                    <span
+                      key={clause.index}
+                      className="rounded-lg px-1 py-0.5 transition-colors duration-200"
+                      style={
+                        isHighlighted
+                          ? {
+                              backgroundColor: `${accentColor}38`,
+                              boxShadow: `0 0 0 1px ${accentColor}66`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {clause.text}{' '}
+                    </span>
+                  );
+                })}
+              </p>
+            </div>
+          )}
 
-          <div className="pt-4 border-t border-white/10">
-            <p className="text-xs text-zinc-400 mb-1">
-              {lang === 'ar' ? 'عند الرجوع من السفر:' : 'Upon returning from travel:'}
-            </p>
-            <p dir="rtl" className="text-lg text-zinc-200 font-medium text-right">
-              {TRAVEL_DUA_AUTHENTIC.returnTextAr}
-            </p>
-          </div>
-
-          {lang === 'en' && (
-            <div className="pt-4 border-t border-white/10 space-y-2 text-sm text-zinc-300 leading-relaxed">
+          {lang === 'en' && !isReturn && (
+            <div className="pt-2 border-t border-white/10 space-y-1.5 text-xs text-zinc-300 leading-relaxed" dir="ltr">
               <p className="italic text-zinc-400">{TRAVEL_DUA_AUTHENTIC.transliterationEn}</p>
               <p>{TRAVEL_DUA_AUTHENTIC.meaningEn}</p>
             </div>
           )}
-
-          {speechNote && (
-            <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
-              {speechNote}
-            </p>
-          )}
         </div>
 
-        <div className="mt-6 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            {!speaking ? (
-              <button
-                type="button"
-                onClick={playSpeech}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white transition-colors"
-                style={{ backgroundColor: accentColor }}
-              >
-                <Volume2 size={18} />
-                <span>{lang === 'ar' ? 'استماع للدعاء' : 'Listen'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopSpeech}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white/15 text-white hover:bg-white/20 transition-colors"
-              >
-                <Square size={16} />
-                <span>{lang === 'ar' ? 'إيقاف الصوت' : 'Stop'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={playSpeech}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-white/8 text-zinc-200 hover:bg-white/14 transition-colors"
-            >
-              <RotateCcw size={16} />
-              <span>{lang === 'ar' ? 'إعادة التشغيل' : 'Replay'}</span>
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              stopSpeech();
-              onClose();
-            }}
-            className="px-4 py-2.5 rounded-xl text-sm font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            {lang === 'ar' ? 'إغلاق' : 'Close'}
-          </button>
+        {/* Pinned Bottom Audio Player (ALWAYS visible on car screens without scrolling!) */}
+        <div className="shrink-0 border-t border-white/10 bg-[#06090F] px-3.5 md:px-5 py-3">
+          <LuxuryAudioPlayer
+            clipId={activeClip}
+            titleAr={isReturn ? 'دعاء الرجوع من السفر' : TRAVEL_DUA_AUTHENTIC.titleAr}
+            titleEn={isReturn ? 'Return from Travel' : TRAVEL_DUA_AUTHENTIC.titleEn}
+            textAr={isReturn ? TRAVEL_DUA_AUTHENTIC.returnTextAr : TRAVEL_DUA_AUTHENTIC.fullTextAr}
+            clauses={isReturn ? returnClauses : mainClauses}
+            targetCount={1}
+            accentColor={accentColor}
+            lang={lang}
+            batchIds={TRAVEL_AUDIO_IDS}
+            batchLabelAr="حفظ دعاء السفر دون إنترنت"
+            batchLabelEn="Save travel dua offline"
+            onActiveClauseChange={setActiveClauseIdx}
+            compact
+          />
         </div>
       </div>
     </div>

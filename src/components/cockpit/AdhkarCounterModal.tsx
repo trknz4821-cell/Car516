@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -18,6 +18,8 @@ import {
   incrementDhikrCount,
   resetSectionProgress,
 } from '../../utils/adhkarProgress';
+import { splitIntoHighlightClauses } from '../../utils/recitationMatcher';
+import { LuxuryAudioPlayer } from './LuxuryAudioPlayer';
 
 interface AdhkarCounterModalProps {
   open: boolean;
@@ -41,6 +43,8 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showList, setShowList] = useState(false);
   const [fontScale, setFontScale] = useState(1);
+  const [activeClauseIdx, setActiveClauseIdx] = useState<number | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
 
   const isMorning = section === 'morning';
   const themeAccent = isMorning ? '#F59E0B' : '#818CF8';
@@ -50,14 +54,27 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
   const currentCount = currentItem ? (progress.counts[currentItem.id] ?? 0) : 0;
   const isDone = currentItem ? currentCount >= currentItem.targetCount : false;
 
+  const sectionIds = useMemo(() => items.map((it) => it.id), [items]);
+  const currentClauses = useMemo(
+    () => (currentItem ? splitIntoHighlightClauses(currentItem.textAr) : []),
+    [currentItem],
+  );
+
   // Jump to first incomplete item whenever opening modal
   useEffect(() => {
     if (!open) return;
     const firstIncomplete = items.findIndex((it) => (progress.counts[it.id] ?? 0) < it.targetCount);
     setCurrentIndex(firstIncomplete >= 0 ? firstIncomplete : 0);
     setShowList(false);
+    setActiveClauseIdx(null);
+    setIsAudioPlaying(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, section]);
+
+  // Clear highlight when changing item
+  useEffect(() => {
+    setActiveClauseIdx(null);
+  }, [safeIndex]);
 
   // TV remote / keyboard support
   useEffect(() => {
@@ -80,7 +97,8 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
   const handleTap = () => {
     const { next, justCompleted } = incrementDhikrCount(progress, currentItem);
     onUpdateProgress(next);
-    if (justCompleted && safeIndex < items.length - 1) {
+    // Never interrupt audio playback with auto-advance
+    if (justCompleted && !isAudioPlaying && safeIndex < items.length - 1) {
       window.setTimeout(() => {
         setCurrentIndex((i) => Math.min(items.length - 1, i + 1));
       }, 360);
@@ -100,7 +118,7 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
       aria-labelledby="adhkar-counter-title"
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      <div className="w-full max-w-4xl max-h-[92vh] rounded-3xl bg-[#090B10] border border-white/12 shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-4xl max-h-[94vh] rounded-3xl bg-[#090B10] border border-white/12 shadow-2xl overflow-hidden flex flex-col">
         {/* Header */}
         <div
           className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0"
@@ -236,83 +254,127 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
             })}
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto p-5 md:p-7 flex flex-col justify-between gap-5">
-            <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
-              <span className="font-bold text-sm" style={{ color: themeAccent }}>
-                {lang === 'ar' ? currentItem.titleAr : currentItem.titleEn}
-              </span>
-              <span className="font-display-num">
-                {safeIndex + 1} / {items.length}
-              </span>
+          <>
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-6 py-3 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="font-bold text-sm" style={{ color: themeAccent }}>
+                  {lang === 'ar' ? currentItem.titleAr : currentItem.titleEn}
+                </span>
+                <span className="font-display-num">
+                  {safeIndex + 1} / {items.length}
+                </span>
+              </div>
+
+              {/* Interactive Tap-to-Count Card with Synchronized Clause Highlighting */}
+              <button
+                type="button"
+                onClick={handleTap}
+                className="w-full text-right rounded-2xl p-4 md:p-5 border transition-all active:scale-[0.99] focus-visible:outline-2"
+                style={{
+                  backgroundColor: isDone ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.035)',
+                  borderColor: isDone ? 'rgba(16,185,129,0.45)' : `${themeAccent}44`,
+                }}
+              >
+                <p
+                  dir="rtl"
+                  className="text-white font-semibold leading-[1.92] text-right"
+                  style={{ fontSize: `${Math.round(20 * fontScale)}px` }}
+                >
+                  {currentClauses.map((clause) => {
+                    const isHighlighted = activeClauseIdx === clause.index;
+                    return (
+                      <span
+                        key={clause.index}
+                        className="rounded-lg px-1 py-0.5 transition-colors duration-200"
+                        style={
+                          isHighlighted
+                            ? {
+                                backgroundColor: `${themeAccent}38`,
+                                boxShadow: `0 0 0 1px ${themeAccent}66`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {clause.text}{' '}
+                      </span>
+                    );
+                  })}
+                </p>
+                {lang === 'en' && (
+                  <p dir="ltr" className="text-left text-xs text-zinc-300 mt-3 leading-relaxed">
+                    {currentItem.textEn}
+                  </p>
+                )}
+                <div className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span>{lang === 'ar' ? currentItem.virtueAr : currentItem.virtueEn}</span>
+                  <span className="text-zinc-500">
+                    {lang === 'ar' ? currentItem.sourceAr : currentItem.sourceEn}
+                  </span>
+                </div>
+              </button>
+
+              {/* All Completed Banner */}
+              {stats.remainingItems === 0 && (
+                <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/35 px-4 py-2.5 flex items-center justify-between gap-3 text-emerald-200 text-xs font-semibold">
+                  <span className="inline-flex items-center gap-2">
+                    <CheckCircle2 size={16} />
+                    {lang === 'ar'
+                      ? 'بارك الله فيك — أتممت جميع الأذكار المحفوظة لهذا اليوم.'
+                      : 'Well done — you completed all adhkar for today.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="px-3 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-xs text-white"
+                  >
+                    {lang === 'ar' ? 'إعادة البدء' : 'Restart'}
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* Interactive Tap-to-Count Card */}
-            <button
-              type="button"
-              onClick={handleTap}
-              className="w-full text-right rounded-3xl p-5 md:p-7 border transition-all active:scale-[0.99] focus-visible:outline-2"
-              style={{
-                backgroundColor: isDone ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.035)',
-                borderColor: isDone ? 'rgba(16,185,129,0.45)' : `${themeAccent}44`,
-              }}
-            >
-              <p
-                dir="rtl"
-                className="text-white font-semibold leading-[2.05] text-right"
-                style={{ fontSize: `${Math.round(23 * fontScale)}px` }}
-              >
-                {currentItem.textAr}
-              </p>
-              {lang === 'en' && (
-                <p dir="ltr" className="text-left text-sm text-zinc-300 mt-4 leading-relaxed">
-                  {currentItem.textEn}
-                </p>
-              )}
-              <div className="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-                <span>{lang === 'ar' ? currentItem.virtueAr : currentItem.virtueEn}</span>
-                <span className="text-zinc-500">
-                  {lang === 'ar' ? currentItem.sourceAr : currentItem.sourceEn}
-                </span>
-              </div>
-            </button>
-
-            {/* All Completed Banner */}
-            {stats.remainingItems === 0 && (
-              <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3 text-emerald-200 text-sm font-semibold">
-                <span className="inline-flex items-center gap-2">
-                  <CheckCircle2 size={18} />
-                  {lang === 'ar'
-                    ? 'بارك الله فيك — أتممت جميع الأذكار المحفوظة لهذا اليوم.'
-                    : 'Well done — you completed all adhkar for today.'}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="px-3 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-xs text-white"
-                >
-                  {lang === 'ar' ? 'إعادة البدء' : 'Restart'}
-                </button>
-              </div>
-            )}
-          </div>
+            {/* Pinned Luxury Audio Player + Guided Recitation (ALWAYS visible without scrolling!) */}
+            <div className="shrink-0 border-t border-white/10 bg-[#06090F] px-3.5 md:px-5 py-2.5">
+              <LuxuryAudioPlayer
+                clipId={currentItem.id}
+                titleAr={currentItem.titleAr}
+                titleEn={currentItem.titleEn}
+                textAr={currentItem.textAr}
+                clauses={currentClauses}
+                targetCount={currentItem.targetCount}
+                accentColor={themeAccent}
+                lang={lang}
+                batchIds={sectionIds}
+                batchLabelAr={isMorning ? 'حفظ أذكار الصباح دون إنترنت' : 'حفظ أذكار المساء دون إنترنت'}
+                batchLabelEn={isMorning ? 'Save morning adhkar offline' : 'Save evening adhkar offline'}
+                canPrev={safeIndex > 0}
+                canNext={safeIndex < items.length - 1}
+                onPrev={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+                onNext={() => setCurrentIndex((i) => Math.min(items.length - 1, i + 1))}
+                onActiveClauseChange={setActiveClauseIdx}
+                onPlaybackActiveChange={setIsAudioPlaying}
+                compact
+              />
+            </div>
+          </>
         )}
 
         {/* Footer Controls: Prev | Big Counter Button | Next */}
-        <div className="px-5 py-3.5 border-t border-white/10 bg-black/40 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-3 sm:px-5 py-3 border-t border-white/10 bg-black/40 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <button
             type="button"
             disabled={safeIndex === 0}
             onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-sm font-semibold text-white"
+            className="inline-flex items-center gap-1 px-2.5 sm:px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-xs sm:text-sm font-semibold text-white whitespace-nowrap shrink-0"
           >
-            {lang === 'ar' ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
-            <span>{lang === 'ar' ? 'السابق' : 'Prev'}</span>
+            {lang === 'ar' ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}
+            <span className="hidden sm:inline">{lang === 'ar' ? 'السابق' : 'Prev'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleTap}
-            className="inline-flex items-center gap-3 px-6 md:px-10 py-3 rounded-2xl text-base md:text-lg font-extrabold text-black transition-transform active:scale-95"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 sm:gap-3 px-4 sm:px-9 py-2.5 sm:py-3 rounded-2xl text-sm sm:text-lg font-extrabold text-black transition-transform active:scale-95 whitespace-nowrap"
             style={{
               backgroundColor: isDone ? '#10B981' : themeAccent,
               boxShadow: `0 0 24px -6px ${isDone ? '#10B981' : themeAccent}`,
@@ -327,7 +389,7 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
                   ? 'اضغط للتسبيح'
                   : 'Tap to Count'}
             </span>
-            <span className="font-display-num bg-black/20 px-2.5 py-0.5 rounded-xl text-sm md:text-base">
+            <span className="font-display-num bg-black/20 px-2.5 py-0.5 rounded-xl text-xs sm:text-base whitespace-nowrap">
               {currentCount} / {currentItem.targetCount}
             </span>
           </button>
@@ -336,10 +398,10 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
             type="button"
             disabled={safeIndex >= items.length - 1}
             onClick={() => setCurrentIndex((i) => Math.min(items.length - 1, i + 1))}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-sm font-semibold text-white"
+            className="inline-flex items-center gap-1 px-2.5 sm:px-4 py-2.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-xs sm:text-sm font-semibold text-white whitespace-nowrap shrink-0"
           >
-            <span>{lang === 'ar' ? 'التالي' : 'Next'}</span>
-            {lang === 'ar' ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
+            <span className="hidden sm:inline">{lang === 'ar' ? 'التالي' : 'Next'}</span>
+            {lang === 'ar' ? <ChevronLeft size={17} /> : <ChevronRight size={17} />}
           </button>
         </div>
       </div>

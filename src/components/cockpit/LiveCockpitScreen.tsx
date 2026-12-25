@@ -1545,7 +1545,9 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                     {lang === 'ar' ? 'دعاء السفر' : 'Travel Dua'}
                   </div>
                   <div className="text-xs md:text-[13px] font-medium text-zinc-200 mt-0.5">
-                    {lang === 'ar' ? 'اضغط لعرض دعاء السفر' : 'Tap to view the travel supplication'}
+                    {lang === 'ar'
+                      ? 'استماع وتسميع بصوت عربي واضح'
+                      : 'Listen & recite with clear Arabic voice'}
                   </div>
                 </div>
               </div>

@@ -620,3 +620,63 @@ test('applyLivePrayerTimings overrides fallback times and honors manual offsets'
   assert.equal(merged.list[0].formatted24, '05:31');
   assert.equal(merged.list[4].formatted24, '17:46');
 });
+
+import { AUDIO_CATALOG, AUDIO_CATALOG_MAP } from '../data/audioCatalog';
+import {
+  compareRecitation,
+  findActiveClauseIndex,
+  normalizeArabicForRecitation,
+  splitIntoHighlightClauses,
+} from './recitationMatcher';
+
+test('audioCatalog allowlists Travel Dua plus all Morning & Evening Adhkar with verbatim tashkeel', () => {
+  assert.equal(AUDIO_CATALOG.length, 2 + MORNING_ADHKAR.length + EVENING_ADHKAR.length);
+  assert.ok(AUDIO_CATALOG_MAP.has('travel-dua'));
+  assert.ok(AUDIO_CATALOG_MAP.has('travel-dua-return'));
+  assert.ok(AUDIO_CATALOG_MAP.has('am-kursi'));
+  assert.ok(AUDIO_CATALOG_MAP.has('pm-kursi'));
+  for (const item of AUDIO_CATALOG) {
+    assert.ok(item.textAr.length > 10, `Expected authentic text for ${item.id}`);
+  }
+});
+
+test('recitationMatcher normalizes Arabic diacritics and compares spoken words accurately', () => {
+  assert.equal(
+    normalizeArabicForRecitation('سُبْحَانَ اللَّهِ وَبِحَمْدِهِ،'),
+    normalizeArabicForRecitation('سبحان الله وبحمده'),
+  );
+  const full = compareRecitation(
+    'اللَّهُمَّ بِكَ أَصْبَحْنَا، وَبِكَ أَمْسَيْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ النُّشُورُ.',
+    'اللهم بك اصبحنا وبك امسينا وبك نحيا وبك نموت واليك النشور',
+  );
+  assert.equal(full.accuracyPct, 100);
+  assert.equal(full.missedCount, 0);
+  assert.equal(full.grade, 'excellent');
+
+  const partial = compareRecitation(
+    'اللَّهُمَّ بِكَ أَصْبَحْنَا، وَبِكَ أَمْسَيْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ النُّشُورُ.',
+    'اللهم بك اصبحنا وبك نحيا واليك النشور',
+  );
+  assert.ok(partial.missedCount >= 2);
+  assert.ok(partial.accuracyPct >= 50 && partial.accuracyPct < 100);
+  assert.equal(partial.tokens.filter((t) => t.status === 'missed').length, partial.missedCount);
+
+  const empty = compareRecitation('سُبْحَانَ اللَّهِ وَبِحَمْدِهِ', '');
+  assert.equal(empty.accuracyPct, 0);
+  assert.equal(empty.matchedCount, 0);
+});
+
+test('splitIntoHighlightClauses preserves complete authentic Arabic text and maps playback ratios', () => {
+  const sample =
+    'اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ. سُبْحَانَ الَّذِي سَخَّرَ لَنَا هَذَا وَمَا كُنَّا لَهُ مُقْرِنِينَ، وَإِنَّا إِلَى رَبِّنَا لَمُنْقَلِبُونَ.';
+  const clauses = splitIntoHighlightClauses(sample);
+  assert.ok(clauses.length >= 2);
+  assert.equal(clauses[0].startRatio, 0);
+  assert.equal(clauses[clauses.length - 1].endRatio, 1);
+  // Every word must survive verbatim inside concatenated clauses
+  const joined = clauses.map((c) => c.text).join(' ');
+  assert.equal(joined, sample);
+  assert.equal(findActiveClauseIndex(clauses, 0), 0);
+  assert.equal(findActiveClauseIndex(clauses, 0.99), clauses.length - 1);
+});
+

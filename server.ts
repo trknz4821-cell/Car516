@@ -4,6 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
+import { GoogleGenAI } from '@google/genai';
+import { AUDIO_CATALOG, AUDIO_CATALOG_MAP } from './src/data/audioCatalog.ts';
 import { ALLOWED_RADIO_HOSTS } from './src/data/radioStations.ts';
 import { cleanIcyField, parseIcyMetadataBlock, repairUtf8Mojibake } from './src/utils/radioMeta.ts';
 import { buildWeatherFromOpenMeteo } from './src/utils/weatherLogic.ts';
@@ -205,10 +207,178 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
   return true;
 }
 
+// Persistent audio cache directory for synthesized authentic Arabic voiceovers
+const AUDIO_CACHE_DIR = path.resolve(__dirname, 'releases', 'audio-cache');
+const AUDIO_VOICE_STYLE =
+  'Deep, warm, resonant, authoritative Classical Arabic male narrator voice in a calm, dignified, serene, and luxurious prestige commercial style. Crystal-clear Modern Standard Arabic (Fusha) pronunciation honoring every diacritic (tashkeel), letter articulation point (makharij), and natural measured breath pause at punctuation. Reverent, reassuring, soothing, and unhurried—suitable for Islamic supplications and remembrances. Never robotic, never flat, never rushed, never shouting. Original vocal performance.';
+
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || '';
+// Audio TTS & transcription require v1beta (@google/genai >= 3 defaults to v1).
+const audioAi = GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/ogg',
+  'audio/m4a',
+  'audio/x-m4a',
+]);
+
+function sanitizeTtsText(verbatimArabic: string): string {
+  // Replace non-spoken Quranic pause/ornament symbols with subtle breath pauses
+  // while keeping EVERY Arabic word, letter, and diacritic completely intact.
+  return verbatimArabic
+    .replace(/\u06DD/g, '، ')
+    .replace(/[\u06D6-\u06DC\u06DE-\u06ED]/g, ' ')
+    .replace(/\s+،/g, '،')
+    .replace(/،\s*،+/g, '،')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function safeAudioCachePath(id: string): string {
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
+  return path.join(AUDIO_CACHE_DIR, `${safeId}.wav`);
+}
+
+function hasValidWavHeader(buf: Buffer): boolean {
+  return (
+    buf.length > 44 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  );
+}
+
+const ttsInFlight = new Map<string, Promise<{ wavBuffer: Buffer; modelUsed: string }>>();
+
+async function synthesizeAuthenticArabicWav(id: string, textAr: string): Promise<{ wavBuffer: Buffer; modelUsed: string }> {
+  if (!audioAi) {
+    const err = new Error('Voice synthesis service is not configured on the server.');
+    (err as Error & { statusCode?: number; code?: string }).statusCode = 503;
+    (err as Error & { statusCode?: number; code?: string }).code = 'TTS_NOT_CONFIGURED';
+    throw err;
+  }
+
+  const spokenText = sanitizeTtsText(textAr);
+  const attempts: Array<{ model: string; run: () => Promise<Buffer | null> }> = [
+    {
+      model: 'gemini-3.8-flash-lite-tts',
+      run: async () => {
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text',
+              text: spokenText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: AUDIO_VOICE_STYLE,
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language: 'ar-SA',
+                voice: 'Charon',
+              },
+            ],
+          },
+          store: false,
+        });
+        const data = interaction.output_audio?.data;
+        return data ? Buffer.from(data, 'base64') : null;
+      },
+    },
+    {
+      model: 'gemini-3.8-flash-tts',
+      run: async () => {
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.8-flash-tts',
+          input: [
+            {
+              type: 'text',
+              text: `Narrator: ${spokenText}`,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  speaker: 'Narrator',
+                  style: AUDIO_VOICE_STYLE,
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: {
+              speakers: [{ speaker: 'Narrator', voice: 'Charon' }],
+            },
+          },
+          store: false,
+        });
+        const data = interaction.output_audio?.data;
+        return data ? Buffer.from(data, 'base64') : null;
+      },
+    },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      const buf = await attempt.run();
+      if (buf && hasValidWavHeader(buf)) {
+        fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+        const target = safeAudioCachePath(id);
+        const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, target);
+        return { wavBuffer: buf, modelUsed: attempt.model };
+      }
+      lastError = new Error(`Model ${attempt.model} returned invalid or empty audio`);
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      // Do not retry on explicit auth/quota errors
+      if (/401|403|api key|quota|429/i.test(msg)) {
+        break;
+      }
+    }
+  }
+
+  const finalMsg = lastError instanceof Error ? lastError.message : 'Speech synthesis failed';
+  const err = new Error(finalMsg);
+  const statusMatch = /\b(400|401|403|404|429|500|502|503)\b/.exec(finalMsg);
+  (err as Error & { statusCode?: number }).statusCode = statusMatch ? Number(statusMatch[1]) : 502;
+  throw err;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/audio/transcribe') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -556,6 +726,197 @@ async function startServer() {
       clearTimeout(timer);
     }
   });
+
+  // Catalog of authentic Arabic audio clips (Travel Dua + Morning & Evening Adhkar)
+  app.get('/api/audio/catalog', (_req, res) => {
+    const items = AUDIO_CATALOG.map((entry) => {
+      const filePath = safeAudioCachePath(entry.id);
+      let cached = false;
+      let sizeBytes = 0;
+      try {
+        if (fs.existsSync(filePath)) {
+          const stat = fs.statSync(filePath);
+          cached = stat.size > 44;
+          sizeBytes = stat.size;
+        }
+      } catch {
+        // ignore stat errors
+      }
+      return {
+        id: entry.id,
+        section: entry.section,
+        titleAr: entry.titleAr,
+        titleEn: entry.titleEn,
+        cached,
+        sizeBytes,
+      };
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      engineAvailable: Boolean(audioAi),
+      totalItems: items.length,
+      cachedItems: items.filter((it) => it.cached).length,
+      items,
+    });
+  });
+
+  // Allowlisted authentic Arabic male voiceover TTS endpoint with persistent WAV cache
+  app.get('/api/audio/tts', async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const entry = AUDIO_CATALOG_MAP.get(id);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'معرّف الذكر أو الدعاء غير معتمد.' });
+      return;
+    }
+
+    const cachePath = safeAudioCachePath(entry.id);
+    try {
+      if (fs.existsSync(cachePath)) {
+        const stat = fs.statSync(cachePath);
+        if (stat.size > 44) {
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('X-Audio-Source', 'cache');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.sendFile(cachePath, { acceptRanges: true, dotfiles: 'ignore' });
+          return;
+        }
+      }
+    } catch {
+      // continue to generation
+    }
+
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`tts:${ip}`, 35, 60_000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'تم تجاوز حد طلبات توليد الصوت مؤقتاً. حاول بعد دقيقة.',
+      });
+      return;
+    }
+
+    try {
+      let pending = ttsInFlight.get(entry.id);
+      if (!pending) {
+        pending = synthesizeAuthenticArabicWav(entry.id, entry.textAr).finally(() => {
+          ttsInFlight.delete(entry.id);
+        });
+        ttsInFlight.set(entry.id, pending);
+      }
+      const { wavBuffer, modelUsed } = await pending;
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Content-Length', String(wavBuffer.length));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Audio-Source', 'generated');
+      res.setHeader('X-Audio-Model', modelUsed);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(wavBuffer);
+    } catch (error) {
+      const errObj = error as Error & { statusCode?: number; code?: string };
+      const status = errObj.statusCode && errObj.statusCode >= 400 && errObj.statusCode < 600
+        ? errObj.statusCode
+        : 502;
+      console.error(`[audio/tts] failed for ${entry.id}:`, errObj.message);
+      res.status(status).json({
+        ok: false,
+        code: errObj.code || 'TTS_FAILED',
+        error:
+          status === 503
+            ? 'خدمة الصوت الفاخر غير مهيأة حالياً على الخادم.'
+            : 'تعذّر توليد التسجيل الصوتي الآن. حاول مرة أخرى لاحقاً.',
+        detail: errObj.message,
+      });
+    }
+  });
+
+  // Arabic speech transcription endpoint for user-consented recitation comparison
+  app.post(
+    '/api/audio/transcribe',
+    express.json({ limit: '6mb' }),
+    async (req, res) => {
+      if (!audioAi) {
+        res.status(503).json({
+          ok: false,
+          code: 'STT_NOT_CONFIGURED',
+          error: 'خدمة التسميع الآلي غير متوفرة حالياً.',
+        });
+        return;
+      }
+
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`stt:${ip}`, 20, 60_000)) {
+        res.status(429).json({
+          ok: false,
+          error: 'تم تجاوز حد طلبات التسميع مؤقتاً. حاول بعد دقيقة.',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        audioBase64?: unknown;
+        mimeType?: unknown;
+        expectedId?: unknown;
+      };
+      const rawBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const rawMime = typeof body?.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+      const expectedId = typeof body?.expectedId === 'string' ? body.expectedId.trim() : '';
+
+      if (!rawBase64) {
+        res.status(400).json({ ok: false, error: 'الملف الصوتي فارغ.' });
+        return;
+      }
+      if (!ALLOWED_AUDIO_MIMES.has(rawMime)) {
+        res.status(400).json({ ok: false, error: 'صيغة الصوت غير مدعومة.' });
+        return;
+      }
+      if (expectedId && !AUDIO_CATALOG_MAP.has(expectedId)) {
+        res.status(400).json({ ok: false, error: 'معرّف الذكر غير صالح.' });
+        return;
+      }
+
+      const approxBytes = Math.floor((rawBase64.length * 3) / 4);
+      if (approxBytes > 4.5 * 1024 * 1024 || approxBytes < 512) {
+        res.status(400).json({ ok: false, error: 'حجم التسجيل غير مناسب.' });
+        return;
+      }
+
+      try {
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            {
+              type: 'audio',
+              data: rawBase64,
+              mime_type: rawMime,
+            },
+            {
+              type: 'text',
+              text: 'Transcribe the spoken Arabic words verbatim in Arabic script only, with no commentary, no translation, and no formatting.',
+            },
+          ],
+          store: false,
+        });
+        const transcript = (interaction.output_text || '').trim();
+        res.json({
+          ok: true,
+          transcript,
+          engine: 'gemini-3.5-transcribe',
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Transcription failed';
+        console.error('[audio/transcribe] failed:', msg);
+        res.status(502).json({
+          ok: false,
+          code: 'STT_FAILED',
+          error: 'تعذّر تحليل التسجيل الصوتي حالياً.',
+          detail: msg,
+        });
+      }
+    },
+  );
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

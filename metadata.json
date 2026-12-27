@@ -1,6 +1,6 @@
 {
   "name": "DRIVE OS",
   "description": "منصة تصميم وتشغيل واجهات السيارات وشاشات العرض الذكية مع مصمم مباشر، مواقيت الصلاة، الأذكار الذكية، دعاء السفر، ومشروع Android APK قابل للتثبيت.",
-  "requestFramePermissions": ["geolocation", "microphone"],
+  "requestFramePermissions": ["geolocation", "microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

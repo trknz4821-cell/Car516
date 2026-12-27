@@ -32,10 +32,14 @@ import { AppIcon } from '../icons/AppIcon';
 import { CitySearchModal } from '../cockpit/CitySearchModal';
 import { GpsLocationState } from '../../hooks/useGpsLocation';
 import { getGpsStatusMeta } from '../../utils/gpsEngine';
+import { UseRearCameraResult } from '../../hooks/useRearCamera';
+import { DEFAULT_REAR_CAMERA_SETTINGS } from '../../data/defaults';
+import { RearCameraSettingsView } from './RearCameraSettingsView';
 
 interface SettingsViewProps {
   config: DriveDesignConfig;
   gpsState?: GpsLocationState;
+  rearCamera?: UseRearCameraResult;
   onUpdateConfig: (updater: (prev: DriveDesignConfig) => DriveDesignConfig) => void;
   onResetAllData: () => void;
 }
@@ -45,6 +49,7 @@ const ACCENT_OPTIONS = ['#3B82F6', '#D4AF37', '#10B981', '#EF4444', '#A855F7', '
 export const SettingsView: React.FC<SettingsViewProps> = ({
   config,
   gpsState,
+  rearCamera,
   onUpdateConfig,
   onResetAllData,
 }) => {
@@ -55,7 +60,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newAppUrl, setNewAppUrl] = useState('');
   const [cityModalOpen, setCityModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'display' | 'clock' | 'car' | 'apps' | 'gps' | 'prayer' | 'adhkar' | 'android'
+    'display' | 'clock' | 'car' | 'apps' | 'gps' | 'camera' | 'prayer' | 'adhkar' | 'android'
   >('display');
 
   const nativeBridge =
@@ -229,6 +234,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'car', ar: 'السيارة', en: 'Vehicle' },
     { id: 'apps', ar: 'التطبيقات', en: 'Apps' },
     { id: 'gps', ar: 'GPS', en: 'GPS' },
+    { id: 'camera', ar: 'الكاميرا الخلفية', en: 'Rear Camera' },
     { id: 'prayer', ar: 'الصلاة', en: 'Prayer' },
     { id: 'adhkar', ar: 'الأذكار ودعاء السفر', en: 'Adhkar & Dua' },
     { id: 'android', ar: 'النظام والبيانات', en: 'System' },
@@ -1191,6 +1197,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         </div>
       )}
+
+      {activeTab === 'camera' && rearCamera && (
+        <RearCameraSettingsView
+          language={lang}
+          settings={{
+            ...DEFAULT_REAR_CAMERA_SETTINGS,
+            ...(config.rearCamera || {}),
+          }}
+          camera={rearCamera}
+          embedded
+          onUpdateSettings={(patch) =>
+            onUpdateConfig((prev) => ({
+              ...prev,
+              rearCamera: {
+                ...DEFAULT_REAR_CAMERA_SETTINGS,
+                ...(prev.rearCamera || {}),
+                ...patch,
+              },
+              updatedAt: new Date().toISOString(),
+            }))
+          }
+        />
+      )}
+
       <CitySearchModal
         open={cityModalOpen}
         onClose={() => setCityModalOpen(false)}

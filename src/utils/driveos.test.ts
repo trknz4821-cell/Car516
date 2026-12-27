@@ -680,3 +680,325 @@ test('splitIntoHighlightClauses preserves complete authentic Arabic text and map
   assert.equal(findActiveClauseIndex(clauses, 0.99), clauses.length - 1);
 });
 
+import {
+  classifyRearCameraSupport,
+  detectEnvironmentFromUA,
+  hydrateRearCameraSettings,
+  resolveEffectiveDisplayState,
+  selectPreferredRearDevice,
+  UNSUPPORTED_CONTINUOUS_MESSAGE_AR,
+} from './rearCameraEngine';
+import { DEFAULT_REAR_CAMERA_SETTINGS } from '../data/defaults';
+
+test('rearCameraEngine auto-detects Android WebView environment from user agent', () => {
+  const env = detectEnvironmentFromUA(
+    'Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/119.0.0.0 Safari/537.36',
+    true,
+    true,
+    true,
+  );
+  assert.equal(env.platform, 'android');
+  assert.equal(env.androidVersion, '12');
+  assert.equal(env.isWebView, true);
+  assert.equal(env.isSecureContext, true);
+  assert.equal(env.hasNativeBridge, true);
+});
+
+test('rearCameraEngine covers all 7 car & head-unit rear camera scenarios accurately', () => {
+  const androidEnv = detectEnvironmentFromUA(
+    'Mozilla/5.0 (Linux; Android 11; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/118.0.0.0 Safari/537.36',
+    true,
+    true,
+    true,
+  );
+
+  // Scenario 1: Factory OEM camera with continuous native feed
+  const factoryReport = classifyRearCameraSupport({
+    env: androidEnv,
+    nativeProbe: {
+      available: true,
+      hasRearCameraHardware: true,
+      supportsContinuousFeed: true,
+      reverseOnly: false,
+      nativeCameraPackage: 'com.oem.camera',
+      nativeCameraAppLabel: 'OEM 360 Cam',
+      sources: [
+        {
+          id: 'oem-rear-0',
+          label: 'Factory Rear Camera',
+          kind: 'oem_factory',
+          origin: 'native',
+          isLikelyRear: true,
+          supportsContinuous: true,
+        },
+      ],
+    },
+    webVideoDevices: [],
+    streamActive: true,
+  });
+  assert.equal(factoryReport.status, 'supported_active');
+  assert.equal(factoryReport.canAttemptStream, true);
+  assert.equal(factoryReport.fallbackMessageAr, null);
+  assert.equal(factoryReport.nativeCameraPackage, 'com.oem.camera');
+
+  // Scenario 2: Aftermarket camera exposed via standard videoinput (prefers rear over webcam)
+  const aftermarketReport = classifyRearCameraSupport({
+    env: { ...androidEnv, hasNativeBridge: false },
+    nativeProbe: null,
+    webVideoDevices: [
+      { deviceId: 'front-1', label: 'Integrated Front Webcam' },
+      { deviceId: 'usb-rear-2', label: 'USB Video UVC Capture Rear' },
+    ],
+  });
+  assert.equal(aftermarketReport.status, 'supported_active');
+  const preferred = selectPreferredRearDevice(aftermarketReport.sources, null);
+  assert.equal(preferred?.id, 'usb-rear-2');
+
+  // Scenario 3: Independent AV-in screen requiring adapter when no digital feed is active
+  const avInAdapterReport = classifyRearCameraSupport({
+    env: androidEnv,
+    nativeProbe: {
+      available: true,
+      hasDedicatedAvInput: true,
+      supportsContinuousFeed: false,
+      requiresExternalAdapter: true,
+    },
+    webVideoDevices: [],
+  });
+  assert.equal(avInAdapterReport.status, 'needs_adapter');
+  assert.equal(avInAdapterReport.fallbackMessageAr, UNSUPPORTED_CONTINUOUS_MESSAGE_AR);
+  assert.ok(avInAdapterReport.adapterGuidanceAr?.includes('UVC'));
+
+  // Scenario 4: Unsupported screen with zero APIs / zero video sources
+  const unsupportedEnv = detectEnvironmentFromUA('Mozilla/5.0 (X11; Linux x86_64)', false, false, false);
+  const unsupportedReport = classifyRearCameraSupport({
+    env: unsupportedEnv,
+    nativeProbe: null,
+    webVideoDevices: [],
+  });
+  assert.equal(unsupportedReport.status, 'unsupported');
+  assert.equal(unsupportedReport.canAttemptStream, false);
+  assert.equal(unsupportedReport.fallbackMessageAr, UNSUPPORTED_CONTINUOUS_MESSAGE_AR);
+
+  const noSourceReport = classifyRearCameraSupport({
+    env: { ...androidEnv, hasNativeBridge: false },
+    nativeProbe: null,
+    webVideoDevices: [],
+  });
+  assert.equal(noSourceReport.status, 'no_video_source');
+  assert.equal(noSourceReport.fallbackMessageAr, UNSUPPORTED_CONTINUOUS_MESSAGE_AR);
+
+  // Scenario 5: Reverse-only (R) camera + immediate Reverse Gear priority override
+  const reverseOnlyReport = classifyRearCameraSupport({
+    env: androidEnv,
+    nativeProbe: {
+      available: true,
+      hasRearCameraHardware: true,
+      supportsContinuousFeed: false,
+      reverseOnly: true,
+      reverseGearActive: true,
+    },
+    webVideoDevices: [],
+  });
+  assert.equal(reverseOnlyReport.status, 'detected_reverse_only');
+  assert.equal(reverseOnlyReport.canAttemptStream, false);
+  assert.equal(reverseOnlyReport.fallbackMessageAr, UNSUPPORTED_CONTINUOUS_MESSAGE_AR);
+
+  const reverseOverrideDisplay = resolveEffectiveDisplayState({
+    settings: { ...DEFAULT_REAR_CAMERA_SETTINGS, enabled: true, displayMode: 'fullscreen', respectReverseGear: true },
+    supportStatus: 'supported_active',
+    reverseGearActive: true,
+    streamActive: true,
+    streamDisconnected: false,
+  });
+  assert.equal(reverseOverrideDisplay.shouldMountVideo, false);
+  assert.equal(reverseOverrideDisplay.reversePriorityActive, true);
+
+  // Scenario 6: Disconnect during runtime drops cleanly without freezing fake video
+  const disconnectedReport = classifyRearCameraSupport({
+    env: androidEnv,
+    nativeProbe: null,
+    webVideoDevices: [{ deviceId: 'cam-1', label: 'Rear AV Capture' }],
+    streamActive: false,
+    streamDisconnected: true,
+  });
+  assert.equal(disconnectedReport.status, 'no_video_source');
+  const disconnectedDisplay = resolveEffectiveDisplayState({
+    settings: { ...DEFAULT_REAR_CAMERA_SETTINGS, enabled: true, displayMode: 'mini' },
+    supportStatus: 'no_video_source',
+    reverseGearActive: false,
+    streamActive: false,
+    streamDisconnected: true,
+  });
+  assert.equal(disconnectedDisplay.shouldMountVideo, false);
+  assert.equal(disconnectedDisplay.showDisconnectedNotice, true);
+
+  // Scenario 7: Restart persistence safely hydrates valid prefs and guards corrupt data
+  const hydrated = hydrateRearCameraSettings(
+    {
+      enabled: true,
+      autoStart: true,
+      continuousMode: true,
+      displayMode: 'mini',
+      selectedDeviceId: 'usb-rear-2',
+      mirrorHorizontal: false,
+      respectReverseGear: true,
+    },
+    DEFAULT_REAR_CAMERA_SETTINGS,
+  );
+  assert.equal(hydrated.autoStart, true);
+  assert.equal(hydrated.continuousMode, true);
+  assert.equal(hydrated.displayMode, 'mini');
+  assert.equal(hydrated.selectedDeviceId, 'usb-rear-2');
+  assert.equal(hydrated.mirrorHorizontal, false);
+
+  const corruptHydrated = hydrateRearCameraSettings(
+    { displayMode: 'invalid' as 'mini', autoStart: 'yes' as unknown as boolean },
+    DEFAULT_REAR_CAMERA_SETTINGS,
+  );
+  assert.equal(corruptHydrated.displayMode, 'hidden');
+  assert.equal(corruptHydrated.autoStart, false);
+});
+
+test('video library utilities enforce formatting, low storage warning, driving safety lock, and offline honesty', async () => {
+  const {
+    formatBytesCompact,
+    formatDuration,
+    isStorageLow,
+    isVideoLockedWhileDriving,
+    getVehicleSyncStatusLabel,
+  } = await import('./videoLibraryUtils');
+
+  assert.equal(formatBytesCompact(0), '0 B');
+  assert.equal(formatBytesCompact(1536), '1.5 KB');
+  assert.equal(formatBytesCompact(1024 * 1024 * 12), '12.0 MB');
+  assert.equal(formatDuration(0), '0:00');
+  assert.equal(formatDuration(125), '2:05');
+  assert.equal(formatDuration(3665), '1:01:05');
+
+  assert.equal(isStorageLow(10 * 1024 ** 3, 2 * 1024 ** 3), false);
+  assert.equal(isStorageLow(10 * 1024 ** 3, 400 * 1024 ** 2), true);
+  assert.equal(isStorageLow(100 * 1024 ** 2, 5 * 1024 ** 2), true);
+
+  // Driving safety lock strictly engages at >= 5 km/h real GPS speed when enabled
+  assert.equal(isVideoLockedWhileDriving(null, true), false);
+  assert.equal(isVideoLockedWhileDriving(0, true), false);
+  assert.equal(isVideoLockedWhileDriving(4.9, true), false);
+  assert.equal(isVideoLockedWhileDriving(5, true), true);
+  assert.equal(isVideoLockedWhileDriving(80, true), true);
+  assert.equal(isVideoLockedWhileDriving(80, false), false);
+
+  // Offline honesty: never claim video is saved on an offline car
+  assert.equal(getVehicleSyncStatusLabel('ready', false, 'ar').text, 'بانتظار اتصال السيارة');
+  assert.equal(getVehicleSyncStatusLabel('pending_car', false, 'ar').text, 'بانتظار اتصال السيارة');
+  assert.equal(getVehicleSyncStatusLabel('synced_car', false, 'ar').text, 'محفوظ في السيارة');
+  assert.equal(getVehicleSyncStatusLabel('delete_pending', false, 'ar').text, 'حذف مجدول للسيارة');
+});
+
+test('vehicleStore enforces scrypt password hashing, unique non-sequential accounts, magic-byte validation, and path confinement', async () => {
+  const {
+    hashPassword,
+    verifyPassword,
+    generateVehicleId,
+    generateRandomUsername,
+    detectVideoContainerFromMagicBytes,
+    resolveConfinedPath,
+    VIDEOS_BASE_DIR,
+  } = await import('../../server/vehicleStore');
+
+  // scrypt password hashing with random salt + timing-safe verification
+  const pw = 'Strong!Pass#2026_DriveOS';
+  const h1 = hashPassword(pw);
+  const h2 = hashPassword(pw);
+  assert.notEqual(h1, h2, 'Random salt must produce distinct hashes');
+  assert.ok(h1.startsWith('scrypt:'));
+  assert.equal(verifyPassword(pw, h1), true);
+  assert.equal(verifyPassword('wrong-password', h1), false);
+  assert.equal(verifyPassword('', h1), false);
+
+  // Unique non-sequential random identifiers
+  const ids = new Set(Array.from({ length: 40 }, () => generateVehicleId()));
+  const usernames = new Set(Array.from({ length: 40 }, () => generateRandomUsername()));
+  assert.equal(ids.size, 40);
+  assert.equal(usernames.size, 40);
+  for (const u of usernames) {
+    assert.match(u, /^DRV-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/);
+  }
+
+  // Real binary container magic bytes accepted
+  const mp4Header = Buffer.from([
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70, // 'ftyp'
+    0x69, 0x73, 0x6f, 0x6d, // 'isom'
+    0x00, 0x00, 0x02, 0x00,
+  ]);
+  assert.deepEqual(detectVideoContainerFromMagicBytes(mp4Header), {
+    mimeType: 'video/mp4',
+    extension: 'mp4',
+  });
+
+  const webmHeader = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]),
+    Buffer.from('webm', 'ascii'),
+  ]);
+  assert.deepEqual(detectVideoContainerFromMagicBytes(webmHeader), {
+    mimeType: 'video/webm',
+    extension: 'webm',
+  });
+
+  const aviHeader = Buffer.from('RIFF\x24\x00\x00\x00AVI LIST', 'latin1');
+  assert.deepEqual(detectVideoContainerFromMagicBytes(aviHeader), {
+    mimeType: 'video/x-msvideo',
+    extension: 'avi',
+  });
+
+  // Dangerous disguised files rejected strictly
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from('<html><script>alert(1)</script></html>')), null);
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00])), null); // PE/EXE
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])), null); // ELF
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00])), null); // ZIP/APK
+  assert.equal(detectVideoContainerFromMagicBytes(Buffer.from('not a video file at all')), null);
+
+  // Path traversal guard strictly blocks escaping base directory
+  assert.ok(resolveConfinedPath(VIDEOS_BASE_DIR, 'veh_abc', 'vid_123.mp4'));
+  assert.equal(resolveConfinedPath(VIDEOS_BASE_DIR, '../etc', 'passwd'), null);
+  assert.equal(resolveConfinedPath(VIDEOS_BASE_DIR, 'veh_abc', '../../secret.json'), null);
+});
+
+test('Quran catalog and audio engine enforce 114 Surahs, APK-safe MP3 URLs, and single-channel audio focus', async () => {
+  const { QURAN_RECITERS, QURAN_SURAHS, buildQuranSurahUrl } = await import('../data/quranCatalog');
+  const { dhikrAudioKey, quranAudioKey, resolveAudioApiUrl } = await import('./audioCache');
+  const { driveAudioEngine } = await import('./driveAudioEngine');
+
+  assert.equal(QURAN_SURAHS.length, 114);
+  assert.equal(QURAN_SURAHS[0].nameAr, 'الفاتحة');
+  assert.equal(QURAN_SURAHS[113].nameAr, 'الناس');
+  assert.ok(QURAN_RECITERS.length >= 3);
+
+  const kahfUrl = buildQuranSurahUrl('mishary-alafasy', 18);
+  assert.equal(kahfUrl, 'https://cdn.mp3quran.net/audio/mishary-alafasy/r1/018.mp3');
+  assert.equal(buildQuranSurahUrl('yasser-dosari', 1), 'https://cdn.mp3quran.net/audio/yasser-dosari/r1/001.mp3');
+  assert.equal(dhikrAudioKey('travel-dua'), 'adhkar:travel-dua');
+  assert.equal(quranAudioKey('mishary-alafasy', 1), 'quran:mishary-alafasy:001');
+  assert.equal(resolveAudioApiUrl('/api/audio/tts?id=travel-dua'), '/api/audio/tts?id=travel-dua');
+
+  // Single-channel focus guarantee: claiming focus for player B stops player A immediately
+  let stoppedA = 0;
+  let stoppedB = 0;
+  const unsubA = driveAudioEngine.registerExternalSource('player-a', () => { stoppedA += 1; });
+  const unsubB = driveAudioEngine.registerExternalSource('player-b', () => { stoppedB += 1; });
+
+  driveAudioEngine.claimExternalFocus('player-a');
+  assert.equal(stoppedA, 0);
+  assert.equal(stoppedB, 1);
+
+  driveAudioEngine.claimExternalFocus('player-b');
+  assert.equal(stoppedA, 1);
+  assert.equal(stoppedB, 1);
+
+  unsubA();
+  unsubB();
+});
+
+

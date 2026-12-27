@@ -10,6 +10,10 @@ export type AppView =
   | 'guide'
   | 'faq'
   | 'settings'
+  | 'camera'
+  | 'pair'
+  | 'remote'
+  | 'videos'
   | 'account'
   | 'admin';
 
@@ -133,6 +137,26 @@ export interface TravelDuaSettings {
   autoReadAloud: boolean;
 }
 
+export type RearCameraDisplayMode = 'hidden' | 'mini' | 'fullscreen';
+
+export type RearCameraSupportStatus =
+  | 'supported_active'
+  | 'detected_reverse_only'
+  | 'no_video_source'
+  | 'needs_adapter'
+  | 'unsupported';
+
+export interface RearCameraSettings {
+  enabled: boolean;
+  autoStart: boolean;
+  continuousMode: boolean;
+  displayMode: RearCameraDisplayMode;
+  selectedDeviceId: string | null;
+  mirrorHorizontal: boolean;
+  showGuideLines: boolean;
+  respectReverseGear: boolean;
+}
+
 export interface WidgetVisibility {
   speedometer: boolean;
   clock: boolean;
@@ -201,6 +225,7 @@ export interface DriveDesignConfig {
   adhkar: AdhkarSettings;
   prayer: PrayerSettings;
   travelDua: TravelDuaSettings;
+  rearCamera?: RearCameraSettings;
   androidPrefs: {
     autoLaunchOnBoot: boolean;
     setAsDefaultLauncher: boolean;

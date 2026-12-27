@@ -19,11 +19,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
+  blobToDataUrl,
   fetchAndCacheDhikrAudio,
   getCachedIds,
   hasCachedAudio,
   prefetchAudioBatch,
 } from '../../utils/audioCache';
+import { driveAudioEngine } from '../../utils/driveAudioEngine';
 import {
   compareRecitation,
   findActiveClauseIndex,
@@ -118,6 +120,8 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
   const chunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const repeatRemainingRef = useRef<number>(0);
+  const loadedBlobRef = useRef<Blob | null>(null);
+  const usedDataUrlFallbackRef = useRef<boolean>(false);
 
   const [mode, setMode] = useState<PlayerMode>('listen');
   const [isLoading, setIsLoading] = useState(false);
@@ -182,9 +186,20 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
       setCurrentTime(0);
       if (clearHighlight) onActiveClauseChange?.(null);
       onPlaybackActiveChange?.(false);
+      driveAudioEngine.releaseExternalFocus('luxury-audio-player');
     },
     [onActiveClauseChange, onPlaybackActiveChange],
   );
+
+  // Participate in single-channel global audio focus (never overlap Quran or Radio)
+  useEffect(() => {
+    const unregister = driveAudioEngine.registerExternalSource('luxury-audio-player', () => {
+      stopAudio(false);
+    });
+    return () => {
+      unregister();
+    };
+  }, [stopAudio]);
 
   // Cleanup everything on unmount
   useEffect(() => {
@@ -192,6 +207,7 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
       fetchAbortRef.current?.abort();
       batchAbortRef.current?.abort();
       stopRecordingResources();
+      loadedBlobRef.current = null;
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
@@ -255,7 +271,7 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
     const el = audioRef.current;
     if (!el) throw new Error('مشغل الصوت غير جاهز');
 
-    if (loadedClipIdRef.current === clipId && objectUrlRef.current) {
+    if (loadedClipIdRef.current === clipId && (objectUrlRef.current || el.src)) {
       return el;
     }
 
@@ -265,6 +281,7 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
 
     setIsLoading(true);
     setErrorMsg(null);
+    usedDataUrlFallbackRef.current = false;
 
     try {
       const { blob, fromCache } = await fetchAndCacheDhikrAudio(clipId, { signal: ac.signal });
@@ -273,6 +290,7 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
+      loadedBlobRef.current = blob;
       const nextUrl = URL.createObjectURL(blob);
       objectUrlRef.current = nextUrl;
       loadedClipIdRef.current = clipId;
@@ -280,17 +298,16 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
       setStatusNote(
         fromCache
           ? isAr
-            ? 'يعمل الآن من الذاكرة المحلية دون إنترنت'
-            : 'Playing offline from local cache'
+            ? 'يعمل الآن من التخزين المحلي دون إنترنت'
+            : 'Playing offline from local storage'
           : isAr
-            ? 'تم حفظ الصوت محلياً للاستماع لاحقاً دون إنترنت'
-            : 'Saved offline for future playback',
+            ? 'تم حفظ الصوت بصيغة MP3 محلياً للعمل دون إنترنت'
+            : 'Saved offline as MP3 for future playback',
       );
 
       el.src = nextUrl;
       el.volume = Math.max(0, Math.min(1, volume));
       el.muted = muted;
-      el.load();
       return el;
     } finally {
       if (fetchAbortRef.current === ac) {
@@ -303,6 +320,7 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
   const startPlayback = useCallback(
     async (opts?: { fromStart?: boolean; forRecitePrompt?: boolean }) => {
       setErrorMsg(null);
+      driveAudioEngine.claimExternalFocus('luxury-audio-player');
       try {
         const el = await ensureLoaded();
         if (opts?.fromStart) {
@@ -320,11 +338,28 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
         onPlaybackActiveChange?.(true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
-        if (msg === 'ABORTED' || /abort/i.test(msg)) return;
+        const errName = err instanceof Error ? err.name : '';
+        if (msg === 'ABORTED' || errName === 'AbortError' || /abort/i.test(msg)) return;
+
+        // Automatic fallback for older Android WebViews that refuse `blob:` URLs inside `<audio>`
+        if (loadedBlobRef.current && !usedDataUrlFallbackRef.current && audioRef.current) {
+          usedDataUrlFallbackRef.current = true;
+          try {
+            const dataUrl = await blobToDataUrl(loadedBlobRef.current);
+            audioRef.current.src = dataUrl;
+            await audioRef.current.play();
+            setIsPlaying(true);
+            setErrorMsg(null);
+            onPlaybackActiveChange?.(true);
+            return;
+          } catch {
+            // fall through to honest message
+          }
+        }
+
         setIsPlaying(false);
         onPlaybackActiveChange?.(false);
         if (opts?.forRecitePrompt) {
-          // If audio couldn't load (e.g. offline & not cached yet), offer honest manual prompt
           setReciteStep('prompt');
           setReciteNote(
             isAr
@@ -332,11 +367,19 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
               : 'Audio could not play right now. You may recite using manual self-check.',
           );
         } else {
+          const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
           setErrorMsg(
-            msg ||
-              (isAr
-                ? 'تعذّر تحميل أو تشغيل الصوت. تحقق من الاتصال أو استخدم النص المكتوب.'
-                : 'Could not load or play audio right now.'),
+            isOfflineNow
+              ? isAr
+                ? 'هذا المقطع غير محفوظ محلياً بعد ويتطلب اتصالاً بالإنترنت لتنزيله لأول مرة.'
+                : 'This clip is not saved offline yet. Connect to download it once.'
+              : errName === 'NotAllowedError'
+                ? isAr
+                  ? 'اضغط زر تشغيل مرة أخرى لبدء الصوت.'
+                  : 'Tap Play again to start audio.'
+                : isAr
+                  ? 'تعذّر تشغيل الملف الصوتي حالياً. تحقق من الاتصال وأعد المحاولة.'
+                  : 'Could not load or play audio right now. Check connection and retry.',
           );
         }
       }
@@ -533,8 +576,8 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
     ) {
       setReciteNote(
         isAr
-          ? 'هذا المتصفح لا يدعم تسجيل الصوت. يمكنك استخدام وضع التسميع اليدوي بأمان.'
-          : 'Audio recording is unsupported in this browser. Use manual self-check instead.',
+          ? 'تسجيل الميكروفون غير متاح في هذه الشاشة حالياً. يمكنك الاستماع بحرية أو استخدام التسميع اليدوي بأمان.'
+          : 'Microphone recording is unavailable on this screen. Listening and manual self-check work normally.',
       );
       return;
     }
@@ -638,10 +681,11 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
       }`}
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      {/* Hidden native HTMLAudioElement driving real WAV playback */}
+      {/* Hidden HTMLAudioElement driving universal MP3 playback (with WebView fallback) */}
       <audio
         ref={audioRef}
         preload="none"
+        playsInline
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           setCurrentTime(el.currentTime);
@@ -665,13 +709,39 @@ export const LuxuryAudioPlayer: React.FC<LuxuryAudioPlayerProps> = ({
           onPlaybackActiveChange?.(true);
         }}
         onError={() => {
+          // Auto-retry once with base64 data URI for older Android WebViews rejecting blob: URLs
+          const el = audioRef.current;
+          if (loadedBlobRef.current && !usedDataUrlFallbackRef.current && el) {
+            usedDataUrlFallbackRef.current = true;
+            void blobToDataUrl(loadedBlobRef.current)
+              .then((dataUrl) => {
+                el.src = dataUrl;
+                return el.play();
+              })
+              .then(() => {
+                setIsPlaying(true);
+                setErrorMsg(null);
+                onPlaybackActiveChange?.(true);
+              })
+              .catch(() => {
+                setIsPlaying(false);
+                setIsLoading(false);
+                onPlaybackActiveChange?.(false);
+                setErrorMsg(
+                  isAr
+                    ? 'تعذّر تشغيل هذا المقطع الصوتي على الجهاز. جرّب إعادة التشغيل.'
+                    : 'Could not decode audio file on this device.',
+                );
+              });
+            return;
+          }
           setIsPlaying(false);
           setIsLoading(false);
           onPlaybackActiveChange?.(false);
           setErrorMsg(
             isAr
-              ? 'تعذّر فك تشفير الملف الصوتي.'
-              : 'Could not decode audio file.',
+              ? 'تعذّر تشغيل هذا المقطع الصوتي. تحقق من الاتصال أو أعد المحاولة.'
+              : 'Could not play audio file. Check connection and retry.',
           );
         }}
       />

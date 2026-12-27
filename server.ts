@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
 import { GoogleGenAI } from '@google/genai';
@@ -9,6 +10,7 @@ import { AUDIO_CATALOG, AUDIO_CATALOG_MAP } from './src/data/audioCatalog.ts';
 import { ALLOWED_RADIO_HOSTS } from './src/data/radioStations.ts';
 import { cleanIcyField, parseIcyMetadataBlock, repairUtf8Mojibake } from './src/utils/radioMeta.ts';
 import { buildWeatherFromOpenMeteo } from './src/utils/weatherLogic.ts';
+import { registerVehicleRoutes } from './server/vehicleRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -249,9 +251,9 @@ function sanitizeTtsText(verbatimArabic: string): string {
     .trim();
 }
 
-function safeAudioCachePath(id: string): string {
+function safeAudioCachePath(id: string, ext: 'wav' | 'mp3' = 'wav'): string {
   const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
-  return path.join(AUDIO_CACHE_DIR, `${safeId}.wav`);
+  return path.join(AUDIO_CACHE_DIR, `${safeId}.${ext}`);
 }
 
 function hasValidWavHeader(buf: Buffer): boolean {
@@ -260,6 +262,55 @@ function hasValidWavHeader(buf: Buffer): boolean {
     buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buf.subarray(8, 12).toString('ascii') === 'WAVE'
   );
+}
+
+const mp3TranscodeInFlight = new Map<string, Promise<string | null>>();
+
+function ensureMp3FromWav(id: string, wavPath: string): Promise<string | null> {
+  const mp3Path = safeAudioCachePath(id, 'mp3');
+  try {
+    if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 256) {
+      return Promise.resolve(mp3Path);
+    }
+  } catch {
+    // proceed to transcode
+  }
+
+  const inflight = mp3TranscodeInFlight.get(id);
+  if (inflight) return inflight;
+
+  const task = new Promise<string | null>((resolve) => {
+    fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+    const tmpPath = `${mp3Path}.${process.pid}.${Date.now()}.tmp.mp3`;
+    execFile(
+      'ffmpeg',
+      ['-y', '-loglevel', 'error', '-i', wavPath, '-vn', '-ar', '44100', '-ac', '1', '-codec:a', 'libmp3lame', '-b:a', '96k', tmpPath],
+      { timeout: 25_000 },
+      (err) => {
+        if (err) {
+          try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+          resolve(null);
+          return;
+        }
+        try {
+          if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 256) {
+            fs.renameSync(tmpPath, mp3Path);
+            resolve(mp3Path);
+            return;
+          }
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+        resolve(null);
+      },
+    );
+  }).finally(() => {
+    mp3TranscodeInFlight.delete(id);
+  });
+
+  mp3TranscodeInFlight.set(id, task);
+  return task;
 }
 
 const ttsInFlight = new Map<string, Promise<{ wavBuffer: Buffer; modelUsed: string }>>();
@@ -373,12 +424,18 @@ async function startServer() {
   app.set('trust proxy', 1);
   const defaultJsonParser = express.json({ limit: '1mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/audio/transcribe') {
+    if (
+      req.path === '/api/audio/transcribe' ||
+      (req.path.startsWith('/api/vehicle/videos/upload/') && req.path.endsWith('/chunk'))
+    ) {
       next();
       return;
     }
     defaultJsonParser(req, res, next);
   });
+
+  // Register unique vehicle accounts, QR pairing, SSE events, and private chunked video routes
+  registerVehicleRoutes(app);
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -729,15 +786,29 @@ async function startServer() {
 
   // Catalog of authentic Arabic audio clips (Travel Dua + Morning & Evening Adhkar)
   app.get('/api/audio/catalog', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     const items = AUDIO_CATALOG.map((entry) => {
-      const filePath = safeAudioCachePath(entry.id);
+      const mp3Path = safeAudioCachePath(entry.id, 'mp3');
+      const wavPath = safeAudioCachePath(entry.id, 'wav');
       let cached = false;
       let sizeBytes = 0;
+      let format: 'mp3' | 'wav' | null = null;
       try {
-        if (fs.existsSync(filePath)) {
-          const stat = fs.statSync(filePath);
-          cached = stat.size > 44;
-          sizeBytes = stat.size;
+        if (fs.existsSync(mp3Path)) {
+          const stat = fs.statSync(mp3Path);
+          if (stat.size > 256) {
+            cached = true;
+            sizeBytes = stat.size;
+            format = 'mp3';
+          }
+        }
+        if (!cached && fs.existsSync(wavPath)) {
+          const stat = fs.statSync(wavPath);
+          if (stat.size > 44) {
+            cached = true;
+            sizeBytes = stat.size;
+            format = 'wav';
+          }
         }
       } catch {
         // ignore stat errors
@@ -748,6 +819,7 @@ async function startServer() {
         titleAr: entry.titleAr,
         titleEn: entry.titleEn,
         cached,
+        format,
         sizeBytes,
       };
     });
@@ -755,34 +827,62 @@ async function startServer() {
     res.json({
       ok: true,
       engineAvailable: Boolean(audioAi),
+      defaultFormat: 'mp3',
       totalItems: items.length,
       cachedItems: items.filter((it) => it.cached).length,
       items,
     });
   });
 
-  // Allowlisted authentic Arabic male voiceover TTS endpoint with persistent WAV cache
+  // Allowlisted authentic Arabic male voiceover TTS endpoint serving universal MP3 (44.1kHz) by default
+  app.options('/api/audio/tts', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+    res.status(204).end();
+  });
+
   app.get('/api/audio/tts', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, X-Audio-Format, X-Audio-Source');
+
     const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const requestedFormat = req.query.format === 'wav' ? 'wav' : 'mp3';
     const entry = AUDIO_CATALOG_MAP.get(id);
     if (!entry) {
       res.status(404).json({ ok: false, error: 'معرّف الذكر أو الدعاء غير معتمد.' });
       return;
     }
 
-    const cachePath = safeAudioCachePath(entry.id);
+    const sendAudioFile = (filePath: string, mime: string, fmt: string, source: string) => {
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Audio-Format', fmt);
+      res.setHeader('X-Audio-Source', source);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(filePath, { acceptRanges: true, dotfiles: 'ignore' });
+    };
+
+    const mp3CachePath = safeAudioCachePath(entry.id, 'mp3');
+    const wavCachePath = safeAudioCachePath(entry.id, 'wav');
+
+    // Fast path: serve existing universal MP3 directly (with byte-range seeking)
     try {
-      if (fs.existsSync(cachePath)) {
-        const stat = fs.statSync(cachePath);
-        if (stat.size > 44) {
-          res.setHeader('Content-Type', 'audio/wav');
-          res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          res.setHeader('X-Audio-Source', 'cache');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.sendFile(cachePath, { acceptRanges: true, dotfiles: 'ignore' });
-          return;
+      if (requestedFormat === 'mp3' && fs.existsSync(mp3CachePath) && fs.statSync(mp3CachePath).size > 256) {
+        sendAudioFile(mp3CachePath, 'audio/mpeg', 'mp3', 'cache');
+        return;
+      }
+      if (fs.existsSync(wavCachePath) && fs.statSync(wavCachePath).size > 44) {
+        if (requestedFormat === 'mp3') {
+          const converted = await ensureMp3FromWav(entry.id, wavCachePath);
+          if (converted) {
+            sendAudioFile(converted, 'audio/mpeg', 'mp3', 'cache');
+            return;
+          }
         }
+        sendAudioFile(wavCachePath, 'audio/wav', 'wav', 'cache');
+        return;
       }
     } catch {
       // continue to generation
@@ -806,12 +906,22 @@ async function startServer() {
         ttsInFlight.set(entry.id, pending);
       }
       const { wavBuffer, modelUsed } = await pending;
+      res.setHeader('X-Audio-Model', modelUsed);
+
+      if (requestedFormat === 'mp3') {
+        const converted = await ensureMp3FromWav(entry.id, wavCachePath);
+        if (converted) {
+          sendAudioFile(converted, 'audio/mpeg', 'mp3', 'generated');
+          return;
+        }
+      }
+
       res.setHeader('Content-Type', 'audio/wav');
       res.setHeader('Content-Length', String(wavBuffer.length));
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Audio-Format', 'wav');
       res.setHeader('X-Audio-Source', 'generated');
-      res.setHeader('X-Audio-Model', modelUsed);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.status(200).send(wavBuffer);
     } catch (error) {

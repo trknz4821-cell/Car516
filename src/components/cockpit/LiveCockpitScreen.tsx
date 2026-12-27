@@ -4,12 +4,15 @@ import {
   ArrowDown,
   ArrowUp,
   Battery,
+  BookOpen,
   BookOpenCheck,
+  Camera,
   CarFront,
   Compass,
   MapPin,
   EyeOff,
   ExternalLink,
+  Film,
   Grid2x2,
   Maximize2,
   Minimize2,
@@ -19,6 +22,7 @@ import {
   Pause,
   Play,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   Search,
@@ -76,6 +80,9 @@ import { CitySearchModal } from './CitySearchModal';
 import { WeatherDetailsModal } from './WeatherDetailsModal';
 import { GpsLocationState } from '../../hooks/useGpsLocation';
 import { getGpsStatusMeta } from '../../utils/gpsEngine';
+import { UseRearCameraResult } from '../../hooks/useRearCamera';
+import { DEFAULT_REAR_CAMERA_SETTINGS } from '../../data/defaults';
+import { RearCameraOverlay } from './RearCameraOverlay';
 
 interface LiveCockpitScreenProps {
   config: DriveDesignConfig;
@@ -85,6 +92,7 @@ interface LiveCockpitScreenProps {
   weatherError?: string | null;
   livePrayerTimings?: LivePrayerTimings | null;
   gpsState?: GpsLocationState;
+  rearCamera?: UseRearCameraResult;
   onRefreshWeather: () => void;
   fullscreenMode?: boolean;
   onExitFullscreen?: () => void;
@@ -92,6 +100,7 @@ interface LiveCockpitScreenProps {
   onToggleTvMode?: () => void;
   onUpdateConfig?: React.Dispatch<React.SetStateAction<DriveDesignConfig>>;
   onNavigateView?: (view: AppView) => void;
+  onOpenQuran?: () => void;
   compactPreview?: boolean;
 }
 
@@ -129,6 +138,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   weatherError = null,
   livePrayerTimings = null,
   gpsState,
+  rearCamera,
   onRefreshWeather,
   fullscreenMode = false,
   onExitFullscreen,
@@ -136,6 +146,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   onToggleTvMode,
   onUpdateConfig,
   onNavigateView,
+  onOpenQuran,
   compactPreview = false,
 }) => {
   const lang = config.language;
@@ -748,37 +759,76 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
             )}
           </div>
 
-          {/* Center Clock & Full Hijri / Gregorian Date */}
-          {config.widgets.clock && (
-            <div className="hidden lg:flex items-center gap-5 shrink-0" dir="ltr">
-              <div className="font-display-num text-2xl font-bold text-white leading-none flex items-baseline gap-1.5 pe-1">
-                <span>
-                  {displayHour}
-                  <span style={{ color: config.accentColor }}>:</span>
-                  {displayMin}
-                </span>
-                <span className="text-xs text-zinc-400 font-medium">{displaySec}</span>
-                {amPmLabel && (
-                  <span className="text-xs font-bold" style={{ color: config.accentColor }}>
-                    {amPmLabel}
-                  </span>
-                )}
-              </div>
-              {(config.widgets.hijriDate || config.widgets.date) && (
-                <div
-                  className="text-xs text-zinc-200 border-l border-white/15 pl-4 whitespace-nowrap"
-                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
-                >
-                  {config.widgets.hijriDate ? hijriStr : ''}
-                  {config.widgets.hijriDate && config.widgets.date ? '  ·  ' : ''}
-                  {config.widgets.date ? gregStr : ''}
-                </div>
-              )}
-            </div>
-          )}
+          {/* Center quiet label — Clock & Date live cleanly in the supporting tile below */}
+          <div className="hidden lg:flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+            <span>{lang === 'ar' ? 'شاشة القيادة' : 'COCKPIT'}</span>
+          </div>
 
-          {/* System Controls: TV Remote, Settings, Portal */}
+          {/* System Controls: Videos, Phone Pair, Rear Camera, TV Remote, Settings, Portal */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {onNavigateView && (
+              <>
+                <button
+                  type="button"
+                  data-testid="cockpit-videos-btn"
+                  onClick={() => onNavigateView('videos')}
+                  title={lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
+                  aria-label={lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
+                  className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 transition-colors"
+                >
+                  <Film size={16} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="cockpit-pair-btn"
+                  onClick={() => onNavigateView('pair')}
+                  title={lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
+                  aria-label={lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
+                  className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 transition-colors"
+                >
+                  <QrCode size={16} />
+                </button>
+              </>
+            )}
+            {rearCamera && onUpdateConfig && (
+              <button
+                type="button"
+                data-testid="cockpit-camera-toggle"
+                onClick={() => {
+                  const cur = {
+                    ...DEFAULT_REAR_CAMERA_SETTINGS,
+                    ...(config.rearCamera || {}),
+                  };
+                  const nextMode = cur.displayMode === 'hidden' ? 'mini' : 'hidden';
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    rearCamera: {
+                      ...DEFAULT_REAR_CAMERA_SETTINGS,
+                      ...(prev.rearCamera || {}),
+                      enabled: true,
+                      displayMode: nextMode,
+                    },
+                    updatedAt: new Date().toISOString(),
+                  }));
+                  if (nextMode === 'hidden') {
+                    rearCamera.stopStream('user');
+                  } else if (rearCamera.report?.canAttemptStream && !rearCamera.streamActive) {
+                    void rearCamera.startStream(cur.selectedDeviceId);
+                  } else if (nextMode === 'mini') {
+                    void rearCamera.scanCapabilities();
+                  }
+                }}
+                title={lang === 'ar' ? 'الكاميرا الخلفية المستمرة' : 'Always On Rear Camera'}
+                aria-label={lang === 'ar' ? 'الكاميرا الخلفية المستمرة' : 'Always On Rear Camera'}
+                className={`p-2 rounded-xl transition-colors ${
+                  (config.rearCamera?.displayMode ?? 'hidden') !== 'hidden'
+                    ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
+                    : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+                }`}
+              >
+                <Camera size={16} />
+              </button>
+            )}
             {onToggleTvMode && (
               <button
                 type="button"
@@ -830,61 +880,169 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         </div>
       </header>
 
-      {/* ==================== 2. MIDDLE ZONE: PRAYER TIMES + HUGE COUNTDOWN + WEATHER & GPS ==================== */}
+      {/* ==================== 2. HERO ZONE: #1 SPEEDOMETER | #2 NEXT PRAYER | COMPACT WEATHER & CLOCK ==================== */}
       <section
-        aria-label="Prayer times, countdown, weather and speed"
-        className={`relative z-10 px-3 md:px-4 pt-2.5 shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 ${
-          compactPreview ? '' : ''
-        }`}
+        aria-label="Speedometer, next prayer, and weather"
+        className="relative z-10 px-3 md:px-4 pt-2.5 shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch"
         dir={lang === 'ar' ? 'rtl' : 'ltr'}
       >
-        {/* Prayer Times & Oversized Next Prayer Countdown (8/12) */}
-        <div className="lg:col-span-9 cockpit-pod rounded-3xl px-4 md:px-5 py-3 flex flex-col justify-between gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-baseline gap-2.5 min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400">
+        {/* #1 HERO ELEMENT: PRIMARY AUTOMOTIVE SPEEDOMETER (5/12) */}
+        {(() => {
+          const hasRealSpeed = speedKmh !== null && Number.isFinite(speedKmh);
+          const safeSpeed = hasRealSpeed ? Math.max(0, Math.min(260, speedKmh!)) : 0;
+          const arcRatio = hasRealSpeed ? Math.min(1, safeSpeed / 220) : 0;
+          // Semi-circular precision gauge arc (length ~276)
+          const arcTotal = 276;
+          const arcOffset = arcTotal - arcTotal * arcRatio;
+
+          return (
+            <button
+              type="button"
+              data-testid="hero-speedometer"
+              onClick={handleGpsButtonClick}
+              className="lg:col-span-5 cockpit-pod rounded-3xl px-5 py-2.5 relative overflow-hidden flex flex-col items-center justify-center text-center border border-white/[0.09] hover:border-blue-400/40 transition-all group cursor-pointer min-h-[146px]"
+              style={{
+                background:
+                  'radial-gradient(ellipse 80% 90% at 50% 60%, rgba(59,130,246,0.14) 0%, rgba(10,12,18,0.96) 72%)',
+              }}
+              title={
+                lang === 'ar'
+                  ? 'اضغط لتحديث أو تفعيل GPS لقراءة السرعة الفعلية'
+                  : 'Tap to enable or refresh real GPS speed'
+              }
+            >
+              <div className="relative flex flex-col items-center justify-center w-full max-w-[290px]">
+                {/* Precision radial arc gauge */}
+                <svg
+                  viewBox="0 0 240 124"
+                  className="w-full max-w-[238px] h-auto overflow-visible"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <linearGradient id="driveSpeedArc" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#93C5FD" />
+                      <stop offset="55%" stopColor={config.accentColor} />
+                      <stop offset="100%" stopColor="#60A5FA" />
+                    </linearGradient>
+                  </defs>
+                  {/* Base track */}
+                  <path
+                    d="M 32 110 A 88 88 0 1 1 208 110"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.09)"
+                    strokeWidth="8.5"
+                    strokeLinecap="round"
+                  />
+                  {/* Subtle active speed progress arc */}
+                  <path
+                    d="M 32 110 A 88 88 0 1 1 208 110"
+                    fill="none"
+                    stroke="url(#driveSpeedArc)"
+                    strokeWidth="8.5"
+                    strokeLinecap="round"
+                    strokeDasharray={arcTotal}
+                    strokeDashoffset={arcOffset}
+                    style={{
+                      transition: 'stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      filter: hasRealSpeed ? `drop-shadow(0 0 8px ${config.accentColor}AA)` : 'none',
+                    }}
+                  />
+                </svg>
+
+                {/* Primary Hero Numeric Speed Readout */}
+                <div className="absolute inset-x-0 bottom-1.5 flex flex-col items-center justify-end pointer-events-none">
+                  <div
+                    className={`font-display-num leading-none tracking-tight text-white tabular-nums ${
+                      hasRealSpeed
+                        ? 'text-6xl sm:text-7xl lg:text-[78px] font-extrabold'
+                        : 'text-6xl font-light text-zinc-200/85'
+                    }`}
+                    dir="ltr"
+                    style={{
+                      textShadow: hasRealSpeed
+                        ? `0 0 32px ${config.accentColor}66`
+                        : '0 2px 18px rgba(0,0,0,0.45)',
+                    }}
+                  >
+                    {hasRealSpeed ? Math.round(safeSpeed) : '—'}
+                  </div>
+                  <div className="text-xs font-bold tracking-[0.18em] text-[#C9D1DC] mt-1">
+                    {lang === 'ar' ? 'كم/س' : 'KM/H'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Honest real GPS signal status underneath */}
+              <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-semibold">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: gpsShortBadge.color }}
+                />
+                <span style={{ color: hasRealSpeed ? '#C9D1DC' : gpsShortBadge.color }}>
+                  {hasRealSpeed
+                    ? gpsShortBadge.text
+                    : lang === 'ar'
+                      ? 'GPS غير متوفر — اضغط للتفعيل'
+                      : 'GPS unavailable — tap to enable'}
+                </span>
+              </div>
+            </button>
+          );
+        })()}
+
+        {/* #2 SECONDARY HERO: NEXT PRAYER & COMPACT PRAYER STRIP (4/12) */}
+        <div
+          data-testid="secondary-prayer-card"
+          className="lg:col-span-4 cockpit-pod rounded-3xl px-4 py-3 flex flex-col justify-between gap-2 border border-white/[0.07]"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-zinc-400">
                 <span>{lang === 'ar' ? 'الصلاة القادمة' : 'Next Prayer'}</span>
-                <span>·</span>
                 <button
                   type="button"
                   onClick={() => onUpdateConfig && setCityModalOpen(true)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.06] border border-white/10 text-zinc-100 transition-colors ${
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-zinc-200 transition-colors ${
                     onUpdateConfig ? 'hover:bg-white/[0.14] cursor-pointer' : 'cursor-default'
                   }`}
                   title={lang === 'ar' ? 'اضغط لتغيير المدينة' : 'Tap to change city'}
                 >
-                  <MapPin size={11} style={{ color: config.accentColor }} />
-                  <span className="truncate max-w-[140px]">{config.prayer.manualCityName}</span>
+                  <MapPin size={10} style={{ color: config.accentColor }} />
+                  <span className="truncate max-w-[110px]">{config.prayer.manualCityName}</span>
                 </button>
-                {!usingLivePrayers && (
-                  <span className="text-[10.5px] text-amber-300/90">
-                    ({lang === 'ar' ? 'حساب محلي' : 'offline'})
-                  </span>
-                )}
               </div>
-              <div className="text-3xl md:text-4xl font-extrabold text-white leading-none">
-                {lang === 'ar' ? nextPrayer.prayer.labelAr : nextPrayer.prayer.labelEn}
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className="text-3xl font-extrabold text-white leading-none">
+                  {lang === 'ar' ? nextPrayer.prayer.labelAr : nextPrayer.prayer.labelEn}
+                </span>
+                <span className="font-display-num text-sm font-bold text-[#C9D1DC] whitespace-nowrap">
+                  {is12h
+                    ? lang === 'ar'
+                      ? nextPrayer.prayer.formatted12Ar
+                      : nextPrayer.prayer.formatted12En
+                    : nextPrayer.prayer.formatted24}
+                </span>
               </div>
             </div>
 
-            <div className="flex items-baseline gap-3 shrink-0">
-              <span className="text-xs font-medium text-zinc-400">
-                {lang === 'ar' ? 'الوقت المتبقي' : 'Remaining'}
-              </span>
-              <span
-                className="font-display-num text-3xl md:text-4xl font-extrabold leading-none tracking-tight"
+            <div className="text-end shrink-0">
+              <div className="text-[10.5px] font-medium text-zinc-400">
+                {lang === 'ar' ? 'المتبقي' : 'Left'}
+              </div>
+              <div
+                className="font-display-num text-2xl md:text-3xl font-extrabold leading-none tracking-tight mt-0.5 tabular-nums"
                 dir="ltr"
                 style={{
                   color: config.accentColor,
-                  textShadow: `0 0 24px ${config.accentColor}66`,
+                  textShadow: `0 0 20px ${config.accentColor}55`,
                 }}
               >
                 {nextPrayer.countdown}
-              </span>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-6 gap-1.5">
             {dailyPrayers.map((p) => {
               const isNext = nextPrayer.prayer.key === p.key;
               const formattedTime = is12h
@@ -895,40 +1053,45 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               return (
                 <div
                   key={p.key}
-                  className={`rounded-2xl py-2 px-2 text-center transition-all border ${
+                  className={`rounded-xl py-1.5 px-1 text-center transition-all border ${
                     isNext
-                      ? 'text-white scale-[1.02]'
-                      : 'bg-white/[0.035] border-white/[0.06] text-zinc-200'
+                      ? 'text-white'
+                      : 'bg-white/[0.03] border-white/[0.05] text-zinc-300'
                   }`}
                   style={
                     isNext
                       ? {
-                          backgroundColor: `${config.accentColor}2C`,
-                          borderColor: `${config.accentColor}AA`,
-                          boxShadow: `0 0 20px -6px ${config.accentColor}`,
+                          backgroundColor: `${config.accentColor}26`,
+                          borderColor: `${config.accentColor}99`,
                         }
                       : undefined
                   }
                 >
-                  <div className="text-xs md:text-[13px] font-bold opacity-95 leading-tight">
+                  <div className="text-[10px] font-bold opacity-90 leading-tight truncate">
                     {lang === 'ar' ? p.labelAr : p.labelEn}
                   </div>
-                  <div className="font-display-num text-sm md:text-base font-extrabold mt-0.5 whitespace-nowrap">
+                  <div className="font-display-num text-[11px] font-bold mt-0.5 whitespace-nowrap">
                     {formattedTime}
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {!usingLivePrayers && (
+            <div className="text-[10px] text-amber-300/85 text-center">
+              {lang === 'ar' ? 'حساب فلكي محلي (بدون إنترنت)' : 'Offline astronomical calculation'}
+            </div>
+          )}
         </div>
 
-        {/* Weather + Live GPS Speed Compact Column (3/12) */}
+        {/* SUPPORTING COLUMN: COMPACT WEATHER + CLOCK/DATE SUMMARY (3/12) */}
         <div className="lg:col-span-3 flex flex-row lg:flex-col gap-2">
-          {/* Hyper-local Weather & Rain Pod (rain drops animate ONLY during actual observed precipitation!) */}
+          {/* Compact Hyper-local Weather & Rain Pod */}
           <button
             type="button"
             onClick={() => setWeatherModalOpen(true)}
-            className={`relative overflow-hidden flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 transition-colors text-start border ${
+            className={`relative overflow-hidden flex-1 cockpit-pod rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors text-start border ${
               weather?.weatherAlert?.level === 'warning'
                 ? 'border-rose-400/50 hover:bg-rose-500/15'
                 : isWeatherNowRaining
@@ -949,10 +1112,9 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   : undefined
             }
           >
-            {/* Subtle CSS rain effect strictly when real rain is observed NOW */}
             {isWeatherNowRaining && (
               <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-                {[8, 22, 37, 52, 68, 84].map((leftPct, i) => (
+                {[10, 26, 44, 62, 80].map((leftPct, i) => (
                   <span
                     key={leftPct}
                     className="weather-rain-drop"
@@ -968,10 +1130,10 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
 
             <div className="relative z-10 min-w-0 flex-1">
               <div className="flex items-baseline gap-1.5">
-                <span className="font-display-num text-2xl md:text-3xl font-extrabold text-white leading-none" dir="ltr">
+                <span className="font-display-num text-2xl font-extrabold text-white leading-none" dir="ltr">
                   {weather ? `${Math.round(weather.temperatureC)}°` : '—'}
                 </span>
-                <span className="text-xs font-bold text-zinc-100 truncate">
+                <span className="text-xs font-bold text-zinc-200 truncate">
                   {config.prayer.manualCityName}
                 </span>
                 {weather?.weatherAlert && (
@@ -1033,35 +1195,38 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 <WeatherIcon
                   conditionCode={weather.conditionCode}
                   isDay={weather.isDay}
-                  size={24}
+                  size={22}
                   accentColor={config.accentColor}
                 />
               ) : (
-                <WeatherIcon conditionCode={2} isDay size={24} accentColor={config.accentColor} />
+                <WeatherIcon conditionCode={2} isDay size={22} accentColor={config.accentColor} />
               )}
               <RefreshCw size={10} className={`text-zinc-500 ${weatherLoading ? 'animate-spin' : ''}`} />
             </div>
           </button>
 
-          {/* Compact Real GPS Speed Toggle */}
-          <button
-            type="button"
-            onClick={handleGpsButtonClick}
-            className="flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-white/[0.07] transition-colors text-start"
-          >
-            <div className="min-w-0">
-              <div className="flex items-baseline gap-1.5" dir="ltr">
-                <span className="font-display-num text-2xl font-bold text-white leading-none">
-                  {speedKmh !== null ? Math.round(speedKmh) : '—'}
+          {/* Compact Clock & Date Tile */}
+          <div className="flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex flex-col justify-center gap-0.5 border border-white/[0.06]">
+            <div className="flex items-baseline gap-1 font-display-num text-xl md:text-2xl font-bold text-white leading-none" dir="ltr">
+              <span>
+                {displayHour}
+                <span style={{ color: config.accentColor }}>:</span>
+                {displayMin}
+              </span>
+              <span className="text-[11px] text-zinc-400 font-medium">{displaySec}</span>
+              {amPmLabel && (
+                <span className="text-[11px] font-bold ms-0.5" style={{ color: config.accentColor }}>
+                  {amPmLabel}
                 </span>
-                <span className="text-[10.5px] font-semibold text-zinc-400">KM/H</span>
-              </div>
-              <div className="text-[11px] mt-0.5 truncate" style={{ color: gpsShortBadge.color }}>
-                {gpsShortBadge.text}
-              </div>
+              )}
             </div>
-            <Compass size={22} style={{ color: gpsShortBadge.color }} className="shrink-0" />
-          </button>
+            <div className="text-[10.5px] text-zinc-300 truncate">
+              {config.widgets.hijriDate ? hijriStr : gregStr}
+            </div>
+            {config.widgets.hijriDate && config.widgets.date && (
+              <div className="text-[10px] text-zinc-500 truncate">{gregStr}</div>
+            )}
+          </div>
         </div>
       </section>
 
@@ -1195,28 +1360,35 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   : 'No apps visible here. Unhide apps in Settings.'}
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2.5 h-full auto-rows-fr">
+              <div className="grid grid-cols-3 gap-2 h-full auto-rows-fr">
                 {filteredApps.map((appItem, idx) => (
                   <div
                     key={appItem.id}
-                    className="relative group rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-all flex items-center justify-center min-h-[96px]"
+                    className="relative group rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-all flex items-center justify-center min-h-[76px] overflow-hidden"
                   >
                     <button
                       type="button"
-                      onClick={() => !editingApps && launchApp(appItem.webUrl, appItem.packageName)}
-                      className={`w-full h-full flex flex-col items-center justify-center gap-2 rounded-2xl focus-visible:outline-2 focus-visible:outline-blue-500 ${
-                        editingApps ? 'pt-8 pb-2 px-2' : 'p-2.5'
+                      onClick={() => {
+                        if (editingApps) return;
+                        if (appItem.iconKey === 'quran' && onOpenQuran) {
+                          onOpenQuran();
+                          return;
+                        }
+                        launchApp(appItem.webUrl, appItem.packageName);
+                      }}
+                      className={`w-full h-full flex flex-col items-center justify-center gap-1.5 rounded-2xl focus-visible:outline-2 focus-visible:outline-blue-500 ${
+                        editingApps ? 'pt-8 pb-1.5 px-2' : 'py-2 px-2'
                       }`}
                     >
                       <AppIcon
                         iconKey={appItem.iconKey}
                         accent={appItem.accent}
                         shape={config.iconShape}
-                        size="lg"
+                        size="md"
                         iconDataUrl={appItem.iconDataUrl}
                         label={lang === 'ar' ? appItem.nameAr : appItem.name}
                       />
-                      <span className="text-xs md:text-[13.5px] font-bold text-white truncate max-w-full">
+                      <span className="text-[11.5px] md:text-xs font-bold text-white leading-tight truncate max-w-full">
                         {lang === 'ar' ? appItem.nameAr : appItem.name}
                       </span>
                     </button>
@@ -1521,43 +1693,74 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
             </button>
           </div>
 
-          {/* 3. PROMINENT INDEPENDENT TRAVEL DUA BUTTON */}
-          {showTravelDuaBtn && (
-            <button
-              type="button"
-              onClick={() => setDuaOpen(true)}
-              className="rounded-3xl p-4 border transition-all active:scale-[0.99] text-start flex items-center justify-between gap-3 shrink-0 min-h-[82px] hover:brightness-110"
-              style={{
-                background: `linear-gradient(120deg, ${config.accentColor}30 0%, rgba(12,15,24,0.95) 85%)`,
-                borderColor: `${config.accentColor}88`,
-                boxShadow: `0 0 24px -10px ${config.accentColor}`,
-              }}
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <span
-                  className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 text-white"
-                  style={{ backgroundColor: `${config.accentColor}40` }}
-                >
-                  <BookOpenCheck size={24} />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-lg md:text-xl font-extrabold text-white leading-tight">
-                    {lang === 'ar' ? 'دعاء السفر' : 'Travel Dua'}
-                  </div>
-                  <div className="text-xs md:text-[13px] font-medium text-zinc-200 mt-0.5">
-                    {lang === 'ar'
-                      ? 'استماع وتسميع بصوت عربي واضح'
-                      : 'Listen & recite with clear Arabic voice'}
+          {/* 3. TRAVEL DUA & BUILT-IN QURAN PLAYER */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 shrink-0">
+            {showTravelDuaBtn && (
+              <button
+                type="button"
+                data-testid="cockpit-travel-dua-btn"
+                onClick={() => setDuaOpen(true)}
+                className={`rounded-3xl p-3.5 border transition-all active:scale-[0.99] text-start flex items-center justify-between gap-2.5 min-h-[76px] hover:brightness-110 ${
+                  onOpenQuran ? '' : 'sm:col-span-2'
+                }`}
+                style={{
+                  background: `linear-gradient(120deg, ${config.accentColor}30 0%, rgba(12,15,24,0.95) 85%)`,
+                  borderColor: `${config.accentColor}88`,
+                  boxShadow: `0 0 24px -10px ${config.accentColor}`,
+                }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 text-white"
+                    style={{ backgroundColor: `${config.accentColor}40` }}
+                  >
+                    <BookOpenCheck size={20} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-base font-extrabold text-white leading-tight truncate">
+                      {lang === 'ar' ? 'دعاء السفر' : 'Travel Dua'}
+                    </div>
+                    <div className="text-[11px] font-medium text-zinc-200 mt-0.5 truncate">
+                      {lang === 'ar' ? 'استماع وتسميع' : 'Listen & recite'}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <Navigation
-                size={18}
-                className="shrink-0 opacity-80"
-                style={{ color: config.accentColor }}
-              />
-            </button>
-          )}
+                <Navigation
+                  size={16}
+                  className="shrink-0 opacity-80"
+                  style={{ color: config.accentColor }}
+                />
+              </button>
+            )}
+
+            {onOpenQuran && (
+              <button
+                type="button"
+                data-testid="cockpit-quran-btn"
+                onClick={onOpenQuran}
+                className={`rounded-3xl p-3.5 border border-emerald-400/45 transition-all active:scale-[0.99] text-start flex items-center justify-between gap-2.5 min-h-[76px] hover:brightness-110 ${
+                  showTravelDuaBtn ? '' : 'sm:col-span-2'
+                }`}
+                style={{
+                  background: 'linear-gradient(120deg, rgba(16,185,129,0.24) 0%, rgba(10,16,20,0.95) 85%)',
+                }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-emerald-500/25 text-emerald-300 flex items-center justify-center shrink-0">
+                    <BookOpen size={20} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-base font-extrabold text-emerald-100 leading-tight truncate">
+                      {lang === 'ar' ? 'القرآن الكريم' : 'Holy Quran'}
+                    </div>
+                    <div className="text-[11px] font-medium text-emerald-200/80 mt-0.5 truncate">
+                      {lang === 'ar' ? 'تلاوات وتحميل MP3' : 'MP3 & offline'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            )}
+          </div>
         </section>
       </div>
 
@@ -1629,6 +1832,32 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           }
         }}
       />
+
+      {rearCamera && onUpdateConfig && (
+        <RearCameraOverlay
+          language={lang}
+          settings={{
+            ...DEFAULT_REAR_CAMERA_SETTINGS,
+            ...(config.rearCamera || {}),
+          }}
+          camera={rearCamera}
+          onUpdateSettings={(patch) =>
+            onUpdateConfig((prev) => ({
+              ...prev,
+              rearCamera: {
+                ...DEFAULT_REAR_CAMERA_SETTINGS,
+                ...(prev.rearCamera || {}),
+                ...patch,
+              },
+              updatedAt: new Date().toISOString(),
+            }))
+          }
+          onOpenSettings={() => {
+            if (onNavigateView) onNavigateView('camera');
+            else onOpenSettings?.();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -1,9 +1,10 @@
 // server.ts
-import crypto from "crypto";
+import crypto3 from "crypto";
 import express from "express";
-import path from "path";
-import fs from "fs";
-import { fileURLToPath } from "url";
+import path2 from "path";
+import fs3 from "fs";
+import { execFile } from "child_process";
+import { fileURLToPath as fileURLToPath2 } from "url";
 import JSZip from "jszip";
 import { GoogleGenAI } from "@google/genai";
 
@@ -1228,16 +1229,1757 @@ function buildWeatherFromOpenMeteo(raw, cityName, latitude, longitude) {
   };
 }
 
-// server.ts
+// server/vehicleRoutes.ts
+import crypto2 from "crypto";
+import fs2 from "fs";
+
+// server/vehicleStore.ts
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
+var ROOT_DIR = path.resolve(__dirname, "..");
+var PRIVATE_DATA_DIR = path.join(ROOT_DIR, "private");
+var DB_FILE_PATH = path.join(PRIVATE_DATA_DIR, "driveos-db.json");
+var VIDEOS_BASE_DIR = path.join(PRIVATE_DATA_DIR, "vehicle-videos");
+var TEMP_UPLOADS_DIR = path.join(PRIVATE_DATA_DIR, "tmp-uploads");
+var MAX_VIDEO_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+var CHUNK_SIZE_BYTES = 1024 * 1024;
+var PAIRING_CODE_TTL_MS = 5 * 60 * 1e3;
+var SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
+var VEHICLE_ONLINE_WINDOW_MS = 45 * 1e3;
+var SCRYPT_N = 16384;
+var SCRYPT_R = 8;
+var SCRYPT_P = 1;
+var SCRYPT_KEYLEN = 64;
+function ensureDirectories() {
+  fs.mkdirSync(PRIVATE_DATA_DIR, { recursive: true });
+  fs.mkdirSync(VIDEOS_BASE_DIR, { recursive: true });
+  fs.mkdirSync(TEMP_UPLOADS_DIR, { recursive: true });
+}
+function sha256Hex(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P
+  });
+  return `scrypt:${SCRYPT_N}:${SCRYPT_R}:${SCRYPT_P}:${salt}:${derived.toString("hex")}`;
+}
+function verifyPassword(password, storedHash) {
+  if (!password || !storedHash) return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  const salt = parts[4];
+  const expectedHex = parts[5];
+  if (!Number.isFinite(N) || !Number.isFinite(r) || !Number.isFinite(p) || !salt || !expectedHex) {
+    return false;
+  }
+  try {
+    const derived = crypto.scryptSync(password, salt, expectedHex.length / 2, { N, r, p });
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+function generateRandomToken(byteLength = 32) {
+  return crypto.randomBytes(byteLength).toString("base64url");
+}
+function generateVehicleId() {
+  return `veh_${crypto.randomBytes(12).toString("hex")}`;
+}
+function generateRandomUsername() {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const pick = (len) => Array.from(crypto.randomBytes(len)).map((b) => alphabet[b % alphabet.length]).join("");
+  return `DRV-${pick(4)}-${pick(4)}`;
+}
+function generateStrongPassword() {
+  return crypto.randomBytes(18).toString("base64url");
+}
+function generatePairingCode() {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const bytes = crypto.randomBytes(8);
+  const raw = Array.from(bytes).map((b) => alphabet[b % alphabet.length]).join("");
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+function normalizePairingCode(raw) {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function normalizeUsername(raw) {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9\-_]/g, "");
+}
+function summarizeUserAgent(uaRaw) {
+  const ua = (uaRaw || "").slice(0, 220);
+  if (!ua) return "\u062C\u0647\u0627\u0632 \u063A\u064A\u0631 \u0645\u0639\u0631\u0648\u0641";
+  let os = "\u062C\u0647\u0627\u0632";
+  if (/iPhone/i.test(ua)) os = "iPhone";
+  else if (/iPad/i.test(ua)) os = "iPad";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Macintosh/i.test(ua)) os = "Mac";
+  else if (/Linux/i.test(ua)) os = "Linux";
+  let browser = "\u0645\u062A\u0635\u0641\u062D";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = "Chrome";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  return `${os} \xB7 ${browser}`;
+}
+function sanitizeDisplayText(raw, maxLen, fallback = "") {
+  if (typeof raw !== "string") return fallback;
+  return raw.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, maxLen);
+}
+function detectVideoContainerFromMagicBytes(header) {
+  if (header.length < 12) return null;
+  const asciiStart = header.subarray(0, 64).toString("latin1").trimStart().toLowerCase();
+  if (asciiStart.startsWith("<!doctype") || asciiStart.startsWith("<html") || asciiStart.startsWith("<svg") || asciiStart.startsWith("<script") || asciiStart.startsWith("<?php") || asciiStart.startsWith("#!")) {
+    return null;
+  }
+  if (header[0] === 77 && header[1] === 90) return null;
+  if (header[0] === 127 && header[1] === 69 && header[2] === 76 && header[3] === 70) {
+    return null;
+  }
+  if (header[0] === 80 && header[1] === 75 && header[2] === 3 && header[3] === 4) {
+    return null;
+  }
+  const boxType = header.subarray(4, 8).toString("ascii");
+  if (boxType === "ftyp") {
+    const brand = header.subarray(8, 12).toString("ascii").toLowerCase();
+    if (brand.startsWith("qt")) {
+      return { mimeType: "video/quicktime", extension: "mov" };
+    }
+    if (brand.startsWith("3gp") || brand.startsWith("3g2")) {
+      return { mimeType: "video/3gpp", extension: "3gp" };
+    }
+    if (brand.startsWith("m4v")) {
+      return { mimeType: "video/x-m4v", extension: "m4v" };
+    }
+    return { mimeType: "video/mp4", extension: "mp4" };
+  }
+  if (header[0] === 26 && header[1] === 69 && header[2] === 223 && header[3] === 163) {
+    const probeText = header.subarray(0, Math.min(header.length, 64)).toString("latin1").toLowerCase();
+    if (probeText.includes("webm")) {
+      return { mimeType: "video/webm", extension: "webm" };
+    }
+    return { mimeType: "video/x-matroska", extension: "mkv" };
+  }
+  if (header.subarray(0, 4).toString("ascii") === "RIFF" && header.subarray(8, 12).toString("ascii") === "AVI ") {
+    return { mimeType: "video/x-msvideo", extension: "avi" };
+  }
+  if (header.length >= 377 && header[0] === 71 && header[188] === 71 && header[376] === 71) {
+    return { mimeType: "video/mp2t", extension: "ts" };
+  }
+  return null;
+}
+function resolveConfinedPath(baseDir, ...segments) {
+  for (const seg of segments) {
+    if (!seg || seg.includes("\0") || seg.includes("..") || path.isAbsolute(seg)) {
+      return null;
+    }
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, ...segments);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  return resolvedTarget;
+}
+function getVehicleVideosDir(vehicleId) {
+  if (!/^veh_[a-f0-9]{16,32}$/.test(vehicleId)) return null;
+  return resolveConfinedPath(VIDEOS_BASE_DIR, vehicleId);
+}
+function getVideoFilePath(vehicleId, storageKey) {
+  if (!/^veh_[a-f0-9]{16,32}$/.test(vehicleId)) return null;
+  if (!/^vid_[a-f0-9]{16,32}\.[a-z0-9]{2,5}$/.test(storageKey)) return null;
+  return resolveConfinedPath(VIDEOS_BASE_DIR, vehicleId, storageKey);
+}
+function getTempUploadFilePath(uploadId) {
+  if (!/^upl_[a-f0-9]{16,32}$/.test(uploadId)) return null;
+  return resolveConfinedPath(TEMP_UPLOADS_DIR, `${uploadId}.part`);
+}
+function isVehicleOnline(vehicle, nowMs = Date.now()) {
+  const seen = Date.parse(vehicle.lastSeenAt);
+  if (!Number.isFinite(seen)) return false;
+  return nowMs - seen <= VEHICLE_ONLINE_WINDOW_MS;
+}
+function createEmptyDb() {
+  return {
+    schemaVersion: 1,
+    vehicles: {},
+    usernameIndex: {},
+    devices: {},
+    sessions: {},
+    pairingCodes: {},
+    pendingApprovals: {},
+    videos: {},
+    uploads: {},
+    auditLogs: []
+  };
+}
+var VehicleDatabaseStore = class {
+  constructor() {
+    this.db = createEmptyDb();
+    this.loaded = false;
+  }
+  load() {
+    ensureDirectories();
+    if (this.loaded) return this.db;
+    try {
+      if (fs.existsSync(DB_FILE_PATH)) {
+        const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          this.db = {
+            ...createEmptyDb(),
+            ...parsed,
+            vehicles: parsed.vehicles && typeof parsed.vehicles === "object" ? parsed.vehicles : {},
+            usernameIndex: parsed.usernameIndex && typeof parsed.usernameIndex === "object" ? parsed.usernameIndex : {},
+            devices: parsed.devices && typeof parsed.devices === "object" ? parsed.devices : {},
+            sessions: parsed.sessions && typeof parsed.sessions === "object" ? parsed.sessions : {},
+            pairingCodes: parsed.pairingCodes && typeof parsed.pairingCodes === "object" ? parsed.pairingCodes : {},
+            pendingApprovals: parsed.pendingApprovals && typeof parsed.pendingApprovals === "object" ? parsed.pendingApprovals : {},
+            videos: parsed.videos && typeof parsed.videos === "object" ? parsed.videos : {},
+            uploads: parsed.uploads && typeof parsed.uploads === "object" ? parsed.uploads : {},
+            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : []
+          };
+        }
+      }
+    } catch (error) {
+      console.error("[vehicleStore] Failed to load DB, starting fresh:", error);
+      this.db = createEmptyDb();
+    }
+    this.loaded = true;
+    this.pruneExpired();
+    return this.db;
+  }
+  get data() {
+    if (!this.loaded) this.load();
+    return this.db;
+  }
+  save() {
+    ensureDirectories();
+    const tmpPath = `${DB_FILE_PATH}.${process.pid}.${Date.now()}.tmp`;
+    const serialized = JSON.stringify(this.db, null, 2);
+    fs.writeFileSync(tmpPath, serialized, { mode: 384 });
+    fs.renameSync(tmpPath, DB_FILE_PATH);
+  }
+  audit(entry) {
+    const record = {
+      id: `aud_${crypto.randomBytes(8).toString("hex")}`,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      ...entry
+    };
+    this.data.auditLogs.unshift(record);
+    if (this.data.auditLogs.length > 2e3) {
+      this.data.auditLogs.length = 2e3;
+    }
+  }
+  pruneExpired() {
+    const now = Date.now();
+    for (const [k, rec] of Object.entries(this.data.pairingCodes)) {
+      if (rec.expiresAtMs + 6e4 < now || rec.consumedAtMs && rec.consumedAtMs + 36e5 < now) {
+        delete this.data.pairingCodes[k];
+      }
+    }
+    for (const [k, req] of Object.entries(this.data.pendingApprovals)) {
+      if (req.status === "pending" && req.expiresAtMs < now) {
+        req.status = "expired";
+      }
+      if (req.expiresAtMs + 36e5 < now) {
+        delete this.data.pendingApprovals[k];
+      }
+    }
+    for (const [id, up] of Object.entries(this.data.uploads)) {
+      if (up.expiresAtMs < now) {
+        const tmpFile = getTempUploadFilePath(id);
+        if (tmpFile && fs.existsSync(tmpFile)) {
+          try {
+            fs.unlinkSync(tmpFile);
+          } catch {
+          }
+        }
+        delete this.data.uploads[id];
+      }
+    }
+  }
+};
+var vehicleStore = new VehicleDatabaseStore();
+
+// server/vehicleRoutes.ts
+var SESSION_COOKIE_NAME = "driveos_session";
+var APPROVAL_POLL_TOKENS = /* @__PURE__ */ new Map();
+var sseSubscribers = /* @__PURE__ */ new Map();
+function emitVehicleEvent(vehicleId, event, payload) {
+  const subs = sseSubscribers.get(vehicleId);
+  if (!subs || subs.size === 0) return;
+  const serialized = `event: ${event}
+data: ${JSON.stringify(payload)}
+
+`;
+  for (const sub of Array.from(subs)) {
+    try {
+      sub.res.write(serialized);
+    } catch {
+      subs.delete(sub);
+    }
+  }
+}
+function getClientIp(req) {
+  const xff = req.headers["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim();
+  return req.socket.remoteAddress || "unknown";
+}
+var rateMap = /* @__PURE__ */ new Map();
+var backoffMap = /* @__PURE__ */ new Map();
+function checkRate(key, max, windowMs) {
+  const now = Date.now();
+  if (rateMap.size > 5e3) {
+    for (const [k, v] of rateMap.entries()) {
+      if (v.resetAt < now) rateMap.delete(k);
+    }
+  }
+  const b = rateMap.get(key);
+  if (!b || b.resetAt < now) {
+    rateMap.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (b.count >= max) return false;
+  b.count += 1;
+  return true;
+}
+function checkBackoff(key) {
+  const rec = backoffMap.get(key);
+  if (!rec) return 0;
+  const remaining = rec.blockedUntil - Date.now();
+  return remaining > 0 ? remaining : 0;
+}
+function recordAuthFailure(key) {
+  const prev = backoffMap.get(key)?.failures ?? 0;
+  const next = prev + 1;
+  const delayMs = next >= 3 ? Math.min(3e5, Math.pow(2, next - 2) * 1e3) : 0;
+  backoffMap.set(key, { failures: next, blockedUntil: Date.now() + delayMs });
+  return delayMs;
+}
+function clearAuthFailures(key) {
+  backoffMap.delete(key);
+}
+function parseCookies(header) {
+  const out = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+function setSessionCookie(req, res, rawToken) {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1e3);
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").toLowerCase();
+  const isSecureContext = proto.includes("https") || req.secure;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    `Max-Age=${maxAgeSec}`,
+    "HttpOnly"
+  ];
+  if (isSecureContext) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+function clearSessionCookie(req, res) {
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").toLowerCase();
+  const isSecureContext = proto.includes("https") || req.secure;
+  const parts = [`${SESSION_COOKIE_NAME}=`, "Path=/", "Max-Age=0", "HttpOnly"];
+  if (isSecureContext) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+function extractRawToken(req) {
+  const auth = req.headers.authorization;
+  if (typeof auth === "string" && auth.startsWith("Bearer ")) {
+    const t = auth.slice(7).trim();
+    if (t) return { token: t, viaCookie: false };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return { token: cookies[SESSION_COOKIE_NAME], viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
+}
+function verifyCsrfIfCookieMutating(req) {
+  const method = req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  const requestedWith = req.headers["x-requested-with"];
+  if (requestedWith === "DRIVE-OS") return true;
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.trim()) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+      if (originHost && expectedHost && originHost === expectedHost) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+function authenticateRequest(req) {
+  const { token, viaCookie } = extractRawToken(req);
+  if (!token) return null;
+  const tokenHash = sha256Hex(token);
+  const db = vehicleStore.data;
+  const session = db.sessions[tokenHash];
+  if (!session || session.revokedAt || session.expiresAtMs < Date.now()) {
+    return null;
+  }
+  const vehicle = db.vehicles[session.vehicleId];
+  const device = db.devices[session.deviceId];
+  if (!vehicle || !device || device.revokedAt) {
+    return null;
+  }
+  return { session, vehicle, device, viaCookie };
+}
+function createSessionForDevice(vehicleId, deviceId, role) {
+  const rawToken = generateRandomToken(32);
+  const tokenHash = sha256Hex(rawToken);
+  const now = /* @__PURE__ */ new Date();
+  vehicleStore.data.sessions[tokenHash] = {
+    tokenHash,
+    vehicleId,
+    deviceId,
+    role,
+    createdAt: now.toISOString(),
+    expiresAtMs: now.getTime() + SESSION_TTL_MS,
+    revokedAt: null
+  };
+  return rawToken;
+}
+function serializeVehiclePublic(vehicle) {
+  const online = isVehicleOnline(vehicle);
+  const db = vehicleStore.data;
+  const videos = Object.values(db.videos).filter((v) => v.vehicleId === vehicle.vehicleId);
+  const serverStorageUsedBytes = videos.reduce((sum, v) => sum + v.sizeBytes, 0);
+  const linkedDevices = Object.values(db.devices).filter((d) => d.vehicleId === vehicle.vehicleId && !d.revokedAt).sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
+  return {
+    vehicleId: vehicle.vehicleId,
+    username: vehicle.username,
+    displayName: vehicle.displayName,
+    requireCarApproval: vehicle.requireCarApproval,
+    createdAt: vehicle.createdAt,
+    updatedAt: vehicle.updatedAt,
+    lastSeenAt: vehicle.lastSeenAt,
+    online,
+    videoCount: videos.length,
+    serverStorageUsedBytes,
+    storage: {
+      totalBytes: vehicle.reportedStorageTotalBytes,
+      usedBytes: vehicle.reportedStorageUsedBytes,
+      availableBytes: vehicle.reportedStorageAvailableBytes,
+      source: vehicle.reportedStorageSource
+    },
+    linkedDevices: linkedDevices.map((d) => ({
+      deviceId: d.deviceId,
+      role: d.role,
+      label: d.label,
+      userAgentSummary: d.userAgentSummary,
+      createdAt: d.createdAt,
+      lastSeenAt: d.lastSeenAt
+    }))
+  };
+}
+function serializeVideo(v) {
+  return {
+    videoId: v.videoId,
+    vehicleId: v.vehicleId,
+    title: v.title,
+    originalFileName: v.originalFileName,
+    mimeType: v.mimeType,
+    extension: v.extension,
+    sizeBytes: v.sizeBytes,
+    durationSec: v.durationSec,
+    sha256: v.sha256,
+    syncStatus: v.syncStatus,
+    carSyncedAt: v.carSyncedAt,
+    deleteRequestedAt: v.deleteRequestedAt,
+    createdAt: v.createdAt,
+    updatedAt: v.updatedAt,
+    streamUrl: `/api/vehicle/videos/${encodeURIComponent(v.videoId)}/stream`
+  };
+}
+function removeVideoFileQuietly(vehicleId, storageKey) {
+  const filePath = getVideoFilePath(vehicleId, storageKey);
+  if (!filePath) return;
+  try {
+    if (fs2.existsSync(filePath)) fs2.unlinkSync(filePath);
+  } catch {
+  }
+}
+function registerVehicleRoutes(app) {
+  vehicleStore.load();
+  app.use("/api/vehicle", (_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  const requireAuth = (req, res, opts) => {
+    const ctx = authenticateRequest(req);
+    if (!ctx) {
+      res.status(401).json({ ok: false, error: "\u064A\u0644\u0632\u0645 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648 \u0631\u0628\u0637 \u0627\u0644\u062C\u0647\u0627\u0632 \u0623\u0648\u0644\u064B\u0627." });
+      return null;
+    }
+    if (ctx.viaCookie && !verifyCsrfIfCookieMutating(req)) {
+      res.status(403).json({ ok: false, error: "\u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u0637\u0644\u0628 \u0644\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062C\u0644\u0633\u0629 (CSRF)." });
+      return null;
+    }
+    const suppliedVehicleId = typeof req.body?.vehicleId === "string" && req.body.vehicleId.trim() || typeof req.query?.vehicleId === "string" && req.query.vehicleId.trim() || opts?.checkVehicleParam || "";
+    if (suppliedVehicleId && suppliedVehicleId !== ctx.vehicle.vehicleId) {
+      vehicleStore.audit({
+        vehicleId: ctx.vehicle.vehicleId,
+        actorDeviceId: ctx.device.deviceId,
+        actorRole: ctx.session.role,
+        action: "video_stream_denied",
+        detail: `Blocked cross-vehicle access attempt targeting ${suppliedVehicleId}`,
+        ip: getClientIp(req)
+      });
+      vehicleStore.save();
+      res.status(403).json({ ok: false, error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0628\u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0628\u064A\u0627\u0646\u0627\u062A \u0633\u064A\u0627\u0631\u0629 \u0623\u062E\u0631\u0649." });
+      return null;
+    }
+    if (opts?.role && ctx.session.role !== opts.role) {
+      res.status(403).json({ ok: false, error: "\u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621 \u0645\u062A\u0627\u062D \u0645\u0646 \u0634\u0627\u0634\u0629 \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u0641\u0642\u0637." });
+      return null;
+    }
+    ctx.device.lastSeenAt = (/* @__PURE__ */ new Date()).toISOString();
+    return ctx;
+  };
+  app.post("/api/vehicle/provision", (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRate(`prov:${ip}`, 15, 6e4)) {
+      res.status(429).json({ ok: false, error: "\u0645\u062D\u0627\u0648\u0644\u0627\u062A \u0643\u062B\u064A\u0631\u0629. \u0627\u0646\u062A\u0638\u0631 \u062F\u0642\u064A\u0642\u0629 \u0648\u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u064B\u0627." });
+      return;
+    }
+    const rawFingerprint = typeof req.body?.deviceFingerprint === "string" ? req.body.deviceFingerprint.trim() : "";
+    const displayName = sanitizeDisplayText(req.body?.displayName, 60, "\u0633\u064A\u0627\u0631\u0629 DRIVE OS");
+    const db = vehicleStore.data;
+    if (rawFingerprint && rawFingerprint.length >= 16) {
+      const fpHash = sha256Hex(rawFingerprint);
+      const existing = Object.values(db.vehicles).find((v) => v.deviceFingerprintHash === fpHash);
+      if (existing) {
+        res.status(409).json({
+          ok: false,
+          code: "VEHICLE_ALREADY_EXISTS",
+          error: "\u062A\u0645 \u0625\u0646\u0634\u0627\u0621 \u062D\u0633\u0627\u0628 \u0644\u0647\u0630\u0647 \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u0645\u0633\u0628\u0642\u064B\u0627. \u0627\u0633\u062A\u062E\u062F\u0645 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629."
+        });
+        return;
+      }
+    }
+    let vehicleId = generateVehicleId();
+    while (db.vehicles[vehicleId]) vehicleId = generateVehicleId();
+    let username = generateRandomUsername();
+    while (db.usernameIndex[username.toLowerCase()]) username = generateRandomUsername();
+    const plainPassword = generateStrongPassword();
+    const passwordHash = hashPassword(plainPassword);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const deviceId = `dev_${crypto2.randomBytes(10).toString("hex")}`;
+    const fingerprintHash = sha256Hex(rawFingerprint || generateRandomToken(24));
+    const vehicle = {
+      vehicleId,
+      username,
+      deviceFingerprintHash: fingerprintHash,
+      passwordHash,
+      displayName,
+      requireCarApproval: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastSeenAt: nowIso,
+      reportedStorageTotalBytes: 0,
+      reportedStorageUsedBytes: 0,
+      reportedStorageAvailableBytes: 0,
+      reportedStorageSource: "unknown",
+      syncedVideoIds: [],
+      failedLoginAttempts: 0,
+      lockedUntilMs: 0
+    };
+    const device = {
+      deviceId,
+      vehicleId,
+      role: "vehicle",
+      label: sanitizeDisplayText(req.body?.deviceLabel, 60, "\u0634\u0627\u0634\u0629 \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629"),
+      userAgentSummary: summarizeUserAgent(req.headers["user-agent"]),
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      revokedAt: null
+    };
+    db.vehicles[vehicleId] = vehicle;
+    db.usernameIndex[username.toLowerCase()] = vehicleId;
+    db.devices[deviceId] = device;
+    const rawToken = createSessionForDevice(vehicleId, deviceId, "vehicle");
+    const vidDir = getVehicleVideosDir(vehicleId);
+    if (vidDir) fs2.mkdirSync(vidDir, { recursive: true });
+    vehicleStore.audit({
+      vehicleId,
+      actorDeviceId: deviceId,
+      actorRole: "vehicle",
+      action: "vehicle_created",
+      detail: `Created unique vehicle account ${username}`,
+      ip
+    });
+    vehicleStore.save();
+    setSessionCookie(req, res, rawToken);
+    res.status(201).json({
+      ok: true,
+      vehicle: serializeVehiclePublic(vehicle),
+      device: {
+        deviceId: device.deviceId,
+        role: device.role,
+        label: device.label
+      },
+      // Returned ONCE on initial creation so the head unit stores it securely for re-auth
+      initialCredentials: {
+        username,
+        password: plainPassword
+      }
+    });
+  });
+  app.post("/api/vehicle/login", (req, res) => {
+    const ip = getClientIp(req);
+    const rawUser = normalizeUsername(typeof req.body?.username === "string" ? req.body.username : "");
+    const rawPass = typeof req.body?.password === "string" ? req.body.password : "";
+    const backoffKey = `login:${ip}:${rawUser || "unknown"}`;
+    const waitMs = checkBackoff(backoffKey);
+    if (waitMs > 0 || !checkRate(`login:${ip}`, 20, 6e4)) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil(waitMs / 1e3))));
+      res.status(429).json({
+        ok: false,
+        error: "\u062A\u0645 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0627\u062A \u0645\u0624\u0642\u062A\u064B\u0627 \u0644\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062D\u0633\u0627\u0628. \u062D\u0627\u0648\u0644 \u0628\u0639\u062F \u0642\u0644\u064A\u0644.",
+        retryAfterSec: Math.max(1, Math.ceil(waitMs / 1e3))
+      });
+      return;
+    }
+    if (!rawUser || !rawPass) {
+      res.status(400).json({ ok: false, error: "\u0623\u062F\u062E\u0644 \u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0648\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631." });
+      return;
+    }
+    const db = vehicleStore.data;
+    const vehicleId = db.usernameIndex[rawUser.toLowerCase()];
+    const vehicle = vehicleId ? db.vehicles[vehicleId] : void 0;
+    if (!vehicle || !verifyPassword(rawPass, vehicle.passwordHash)) {
+      const delayMs = recordAuthFailure(backoffKey);
+      if (vehicle) {
+        vehicle.failedLoginAttempts += 1;
+        vehicleStore.audit({
+          vehicleId: vehicle.vehicleId,
+          actorDeviceId: null,
+          actorRole: "anonymous",
+          action: "login_failed",
+          detail: `Failed login attempt (backoff ${Math.round(delayMs / 1e3)}s)`,
+          ip
+        });
+        vehicleStore.save();
+      }
+      res.status(401).json({
+        ok: false,
+        error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629.",
+        ...delayMs > 0 ? { retryAfterSec: Math.ceil(delayMs / 1e3) } : {}
+      });
+      return;
+    }
+    clearAuthFailures(backoffKey);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    vehicle.failedLoginAttempts = 0;
+    vehicle.lastSeenAt = nowIso;
+    const deviceId = `dev_${crypto2.randomBytes(10).toString("hex")}`;
+    const device = {
+      deviceId,
+      vehicleId: vehicle.vehicleId,
+      role: "vehicle",
+      label: sanitizeDisplayText(req.body?.deviceLabel, 60, "\u0634\u0627\u0634\u0629 \u0627\u0644\u0633\u064A\u0627\u0631\u0629"),
+      userAgentSummary: summarizeUserAgent(req.headers["user-agent"]),
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      revokedAt: null
+    };
+    db.devices[deviceId] = device;
+    const rawToken = createSessionForDevice(vehicle.vehicleId, deviceId, "vehicle");
+    vehicleStore.audit({
+      vehicleId: vehicle.vehicleId,
+      actorDeviceId: deviceId,
+      actorRole: "vehicle",
+      action: "vehicle_login",
+      detail: "Vehicle screen authenticated",
+      ip
+    });
+    vehicleStore.save();
+    setSessionCookie(req, res, rawToken);
+    res.json({
+      ok: true,
+      vehicle: serializeVehiclePublic(vehicle),
+      device: {
+        deviceId: device.deviceId,
+        role: device.role,
+        label: device.label
+      }
+    });
+  });
+  app.get("/api/vehicle/me", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const pendingApprovals = ctx.session.role === "vehicle" ? Object.values(vehicleStore.data.pendingApprovals).filter(
+      (p) => p.vehicleId === ctx.vehicle.vehicleId && p.status === "pending" && p.expiresAtMs > Date.now()
+    ).map((p) => ({
+      requestId: p.requestId,
+      phoneLabel: p.phoneLabel,
+      userAgentSummary: p.userAgentSummary,
+      createdAt: new Date(p.createdAtMs).toISOString(),
+      expiresAt: new Date(p.expiresAtMs).toISOString()
+    })) : [];
+    res.json({
+      ok: true,
+      role: ctx.session.role,
+      currentDeviceId: ctx.device.deviceId,
+      vehicle: serializeVehiclePublic(ctx.vehicle),
+      pendingApprovals
+    });
+  });
+  app.patch("/api/vehicle/settings", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    if (typeof req.body?.displayName === "string") {
+      const cleaned = sanitizeDisplayText(req.body.displayName, 60);
+      if (cleaned) ctx.vehicle.displayName = cleaned;
+    }
+    if (typeof req.body?.requireCarApproval === "boolean" && ctx.session.role === "vehicle") {
+      ctx.vehicle.requireCarApproval = req.body.requireCarApproval;
+    }
+    ctx.vehicle.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "vehicle_updated", serializeVehiclePublic(ctx.vehicle));
+    res.json({ ok: true, vehicle: serializeVehiclePublic(ctx.vehicle) });
+  });
+  app.post("/api/vehicle/change-password", (req, res) => {
+    const ctx = requireAuth(req, res, { role: "vehicle" });
+    if (!ctx) return;
+    const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    if (newPassword.length < 10) {
+      res.status(400).json({ ok: false, error: "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 10 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644." });
+      return;
+    }
+    if (!verifyPassword(currentPassword, ctx.vehicle.passwordHash)) {
+      res.status(401).json({ ok: false, error: "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629." });
+      return;
+    }
+    ctx.vehicle.passwordHash = hashPassword(newPassword);
+    ctx.vehicle.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const s of Object.values(vehicleStore.data.sessions)) {
+      if (s.vehicleId === ctx.vehicle.vehicleId && s.tokenHash !== ctx.session.tokenHash && !s.revokedAt) {
+        s.revokedAt = nowIso;
+      }
+    }
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: "vehicle",
+      action: "password_changed",
+      detail: "Vehicle password rotated and other sessions revoked",
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "device_revoked", { scope: "others" });
+    res.json({ ok: true });
+  });
+  app.post("/api/vehicle/logout", (req, res) => {
+    const ctx = authenticateRequest(req);
+    if (ctx && (!ctx.viaCookie || verifyCsrfIfCookieMutating(req))) {
+      ctx.session.revokedAt = (/* @__PURE__ */ new Date()).toISOString();
+      vehicleStore.save();
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+  app.post("/api/vehicle/logout-all", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const keepCurrent = ctx.session.role === "vehicle" && Boolean(req.body?.keepCurrentVehicleSession);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const s of Object.values(vehicleStore.data.sessions)) {
+      if (s.vehicleId !== ctx.vehicle.vehicleId || s.revokedAt) continue;
+      if (keepCurrent && s.tokenHash === ctx.session.tokenHash) continue;
+      s.revokedAt = nowIso;
+    }
+    for (const d of Object.values(vehicleStore.data.devices)) {
+      if (d.vehicleId !== ctx.vehicle.vehicleId || d.revokedAt) continue;
+      if (keepCurrent && d.deviceId === ctx.device.deviceId) continue;
+      if (d.role === "phone" || !keepCurrent) d.revokedAt = nowIso;
+    }
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "sessions_revoked_all",
+      detail: keepCurrent ? "Revoked all phone/other sessions" : "Revoked all vehicle & phone sessions",
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "device_revoked", { scope: keepCurrent ? "phones" : "all" });
+    if (!keepCurrent) {
+      clearSessionCookie(req, res);
+    }
+    res.json({ ok: true, vehicle: serializeVehiclePublic(ctx.vehicle) });
+  });
+  app.post("/api/vehicle/heartbeat", (req, res) => {
+    const ctx = requireAuth(req, res, { role: "vehicle" });
+    if (!ctx) return;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    ctx.vehicle.lastSeenAt = nowIso;
+    const s = req.body?.storage;
+    if (s && typeof s === "object") {
+      if (typeof s.totalBytes === "number" && Number.isFinite(s.totalBytes) && s.totalBytes >= 0) {
+        ctx.vehicle.reportedStorageTotalBytes = Math.round(s.totalBytes);
+      }
+      if (typeof s.usedBytes === "number" && Number.isFinite(s.usedBytes) && s.usedBytes >= 0) {
+        ctx.vehicle.reportedStorageUsedBytes = Math.round(s.usedBytes);
+      }
+      if (typeof s.availableBytes === "number" && Number.isFinite(s.availableBytes) && s.availableBytes >= 0) {
+        ctx.vehicle.reportedStorageAvailableBytes = Math.round(s.availableBytes);
+      }
+      if (s.source === "browser_quota" || s.source === "android_internal" || s.source === "android_external") {
+        ctx.vehicle.reportedStorageSource = s.source;
+      }
+    }
+    if (Array.isArray(req.body?.syncedVideoIds)) {
+      const cleanIds = req.body.syncedVideoIds.filter((id) => typeof id === "string" && /^vid_[a-f0-9]+$/.test(id)).slice(0, 5e3);
+      ctx.vehicle.syncedVideoIds = cleanIds;
+      const syncedSet = new Set(cleanIds);
+      for (const v of Object.values(vehicleStore.data.videos)) {
+        if (v.vehicleId !== ctx.vehicle.vehicleId) continue;
+        if (syncedSet.has(v.videoId) && v.syncStatus === "pending_car") {
+          v.syncStatus = "synced_car";
+          v.carSyncedAt = nowIso;
+          v.updatedAt = nowIso;
+        }
+      }
+    }
+    vehicleStore.save();
+    const pendingDeleteVideoIds = Object.values(vehicleStore.data.videos).filter((v) => v.vehicleId === ctx.vehicle.vehicleId && v.syncStatus === "delete_pending").map((v) => v.videoId);
+    emitVehicleEvent(ctx.vehicle.vehicleId, "heartbeat", {
+      online: true,
+      lastSeenAt: nowIso,
+      storage: {
+        totalBytes: ctx.vehicle.reportedStorageTotalBytes,
+        usedBytes: ctx.vehicle.reportedStorageUsedBytes,
+        availableBytes: ctx.vehicle.reportedStorageAvailableBytes,
+        source: ctx.vehicle.reportedStorageSource
+      }
+    });
+    res.json({ ok: true, serverTime: nowIso, pendingDeleteVideoIds });
+  });
+  app.get("/api/vehicle/events", (req, res) => {
+    const ctx = authenticateRequest(req);
+    if (!ctx) {
+      res.status(401).json({ ok: false, error: "Unauthorized" });
+      return;
+    }
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const sub = {
+      res,
+      deviceId: ctx.device.deviceId,
+      role: ctx.session.role
+    };
+    let set = sseSubscribers.get(ctx.vehicle.vehicleId);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      sseSubscribers.set(ctx.vehicle.vehicleId, set);
+    }
+    set.add(sub);
+    res.write(`event: connected
+data: ${JSON.stringify({ ok: true, role: ctx.session.role })}
+
+`);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(keepAlive);
+      }
+    }, 2e4);
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      sseSubscribers.get(ctx.vehicle.vehicleId)?.delete(sub);
+    });
+  });
+  app.post("/api/vehicle/pairing/code", (req, res) => {
+    const ctx = requireAuth(req, res, { role: "vehicle" });
+    if (!ctx) return;
+    const db = vehicleStore.data;
+    const now = Date.now();
+    for (const rec of Object.values(db.pairingCodes)) {
+      if (rec.vehicleId === ctx.vehicle.vehicleId && !rec.consumedAtMs) {
+        rec.consumedAtMs = now;
+      }
+    }
+    const code = generatePairingCode();
+    const codeHash = sha256Hex(normalizePairingCode(code));
+    const expiresAtMs = now + PAIRING_CODE_TTL_MS;
+    db.pairingCodes[codeHash] = {
+      codeHash,
+      vehicleId: ctx.vehicle.vehicleId,
+      createdAtMs: now,
+      expiresAtMs,
+      consumedAtMs: null
+    };
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: "vehicle",
+      action: "pairing_code_created",
+      detail: "Generated new 5-minute single-use pairing code",
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    res.json({
+      ok: true,
+      username: ctx.vehicle.username,
+      pairingCode: code,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      ttlSeconds: Math.floor(PAIRING_CODE_TTL_MS / 1e3),
+      qrPath: `/?view=remote&u=${encodeURIComponent(ctx.vehicle.username)}&c=${encodeURIComponent(code)}`
+    });
+  });
+  app.post("/api/vehicle/pairing/request", (req, res) => {
+    const ip = getClientIp(req);
+    const rawUser = normalizeUsername(typeof req.body?.username === "string" ? req.body.username : "");
+    const rawCode = normalizePairingCode(typeof req.body?.pairingCode === "string" ? req.body.pairingCode : "");
+    const phoneLabel = sanitizeDisplayText(req.body?.phoneLabel, 60, "\u0647\u0627\u062A\u0641 \u0645\u0627\u0644\u0643 \u0627\u0644\u0633\u064A\u0627\u0631\u0629");
+    const key = `pair:${ip}:${rawUser || "unknown"}`;
+    const waitMs = checkBackoff(key);
+    if (waitMs > 0 || !checkRate(`pair:${ip}`, 15, 6e4)) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil(waitMs / 1e3))));
+      res.status(429).json({
+        ok: false,
+        error: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u062F \u0645\u062D\u0627\u0648\u0644\u0627\u062A \u0627\u0644\u0631\u0628\u0637. \u0627\u0646\u062A\u0638\u0631 \u0642\u0644\u064A\u0644\u064B\u0627 \u062B\u0645 \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u064B\u0627.",
+        retryAfterSec: Math.max(1, Math.ceil(waitMs / 1e3))
+      });
+      return;
+    }
+    if (!rawUser || rawCode.length < 6) {
+      res.status(400).json({ ok: false, error: "\u0623\u062F\u062E\u0644 \u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0648\u0631\u0645\u0632 \u0627\u0644\u0631\u0628\u0637 \u0627\u0644\u0645\u0624\u0642\u062A \u0643\u0627\u0645\u0644\u064B\u0627." });
+      return;
+    }
+    const db = vehicleStore.data;
+    const vehicleId = db.usernameIndex[rawUser.toLowerCase()];
+    const vehicle = vehicleId ? db.vehicles[vehicleId] : void 0;
+    const codeHash = sha256Hex(rawCode);
+    const codeRec = db.pairingCodes[codeHash];
+    const now = Date.now();
+    if (!vehicle || !codeRec || codeRec.vehicleId !== vehicle.vehicleId || codeRec.consumedAtMs !== null || codeRec.expiresAtMs < now) {
+      const delayMs = recordAuthFailure(key);
+      if (vehicle) {
+        vehicleStore.audit({
+          vehicleId: vehicle.vehicleId,
+          actorDeviceId: null,
+          actorRole: "anonymous",
+          action: "login_failed",
+          detail: "Invalid, expired, or reused pairing code rejected",
+          ip
+        });
+        vehicleStore.save();
+      }
+      res.status(401).json({
+        ok: false,
+        error: "\u0631\u0645\u0632 \u0627\u0644\u0631\u0628\u0637 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D \u0623\u0648 \u0645\u0646\u062A\u0647\u064A \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629 \u0623\u0648 \u0627\u0633\u062A\u064F\u062E\u062F\u0645 \u0633\u0627\u0628\u0642\u064B\u0627.",
+        ...delayMs > 0 ? { retryAfterSec: Math.ceil(delayMs / 1e3) } : {}
+      });
+      return;
+    }
+    codeRec.consumedAtMs = now;
+    clearAuthFailures(key);
+    const uaSummary = summarizeUserAgent(req.headers["user-agent"]);
+    if (vehicle.requireCarApproval) {
+      const requestId = `preq_${crypto2.randomBytes(10).toString("hex")}`;
+      const pollSecret = generateRandomToken(24);
+      APPROVAL_POLL_TOKENS.set(requestId, sha256Hex(pollSecret));
+      db.pendingApprovals[requestId] = {
+        requestId,
+        vehicleId: vehicle.vehicleId,
+        phoneLabel,
+        userAgentSummary: uaSummary,
+        createdAtMs: now,
+        expiresAtMs: now + PAIRING_CODE_TTL_MS,
+        status: "pending",
+        resolvedSessionTokenTemp: null
+      };
+      vehicleStore.audit({
+        vehicleId: vehicle.vehicleId,
+        actorDeviceId: null,
+        actorRole: "anonymous",
+        action: "pairing_requested",
+        detail: `Phone approval requested: ${phoneLabel}`,
+        ip
+      });
+      vehicleStore.save();
+      emitVehicleEvent(vehicle.vehicleId, "pairing_request", {
+        requestId,
+        phoneLabel,
+        userAgentSummary: uaSummary,
+        expiresAt: new Date(now + PAIRING_CODE_TTL_MS).toISOString()
+      });
+      res.status(202).json({
+        ok: true,
+        status: "pending_approval",
+        requestId,
+        pollSecret,
+        message: "\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0637\u0644\u0628 \u0627\u0644\u0631\u0628\u0637 \u0625\u0644\u0649 \u0634\u0627\u0634\u0629 \u0627\u0644\u0633\u064A\u0627\u0631\u0629. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u0648\u0627\u0641\u0642\u0629 \u0645\u0646 \u0627\u0644\u0634\u0627\u0634\u0629."
+      });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const deviceId = `dev_${crypto2.randomBytes(10).toString("hex")}`;
+    const device = {
+      deviceId,
+      vehicleId: vehicle.vehicleId,
+      role: "phone",
+      label: phoneLabel,
+      userAgentSummary: uaSummary,
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      revokedAt: null
+    };
+    db.devices[deviceId] = device;
+    const rawToken = createSessionForDevice(vehicle.vehicleId, deviceId, "phone");
+    vehicleStore.audit({
+      vehicleId: vehicle.vehicleId,
+      actorDeviceId: deviceId,
+      actorRole: "phone",
+      action: "pairing_completed",
+      detail: `Linked phone device: ${phoneLabel} (${uaSummary})`,
+      ip
+    });
+    vehicleStore.save();
+    emitVehicleEvent(vehicle.vehicleId, "device_linked", {
+      deviceId: device.deviceId,
+      label: device.label,
+      userAgentSummary: device.userAgentSummary,
+      createdAt: device.createdAt
+    });
+    setSessionCookie(req, res, rawToken);
+    res.json({
+      ok: true,
+      status: "paired",
+      vehicle: serializeVehiclePublic(vehicle),
+      device: { deviceId: device.deviceId, label: device.label, role: "phone" }
+    });
+  });
+  app.get("/api/vehicle/pairing/status/:requestId", (req, res) => {
+    const { requestId } = req.params;
+    const pollSecret = typeof req.headers["x-poll-secret"] === "string" ? req.headers["x-poll-secret"] : "";
+    const expectedHash = APPROVAL_POLL_TOKENS.get(requestId);
+    if (!expectedHash || !pollSecret || sha256Hex(pollSecret) !== expectedHash) {
+      res.status(403).json({ ok: false, error: "Unauthorized poll secret" });
+      return;
+    }
+    const reqRec = vehicleStore.data.pendingApprovals[requestId];
+    if (!reqRec) {
+      res.status(404).json({ ok: false, error: "\u0637\u0644\u0628 \u0627\u0644\u0631\u0628\u0637 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0623\u0648 \u0627\u0646\u062A\u0647\u062A \u0635\u0644\u0627\u062D\u064A\u062A\u0647." });
+      return;
+    }
+    if (reqRec.status === "pending" && reqRec.expiresAtMs < Date.now()) {
+      reqRec.status = "expired";
+      vehicleStore.save();
+    }
+    if (reqRec.status === "approved" && reqRec.resolvedSessionTokenTemp) {
+      const token = reqRec.resolvedSessionTokenTemp;
+      reqRec.resolvedSessionTokenTemp = null;
+      APPROVAL_POLL_TOKENS.delete(requestId);
+      vehicleStore.save();
+      setSessionCookie(req, res, token);
+      const vehicle = vehicleStore.data.vehicles[reqRec.vehicleId];
+      res.json({
+        ok: true,
+        status: "paired",
+        vehicle: vehicle ? serializeVehiclePublic(vehicle) : null
+      });
+      return;
+    }
+    res.json({ ok: true, status: reqRec.status });
+  });
+  app.post("/api/vehicle/pairing/resolve", (req, res) => {
+    const ctx = requireAuth(req, res, { role: "vehicle" });
+    if (!ctx) return;
+    const requestId = typeof req.body?.requestId === "string" ? req.body.requestId.trim() : "";
+    const approve = Boolean(req.body?.approve);
+    const reqRec = vehicleStore.data.pendingApprovals[requestId];
+    if (!reqRec || reqRec.vehicleId !== ctx.vehicle.vehicleId || reqRec.status !== "pending") {
+      res.status(404).json({ ok: false, error: "\u0637\u0644\u0628 \u0627\u0644\u0631\u0628\u0637 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u062A\u0645 \u0627\u0644\u062A\u0639\u0627\u0645\u0644 \u0645\u0639\u0647." });
+      return;
+    }
+    if (!approve) {
+      reqRec.status = "rejected";
+      APPROVAL_POLL_TOKENS.delete(requestId);
+      vehicleStore.audit({
+        vehicleId: ctx.vehicle.vehicleId,
+        actorDeviceId: ctx.device.deviceId,
+        actorRole: "vehicle",
+        action: "pairing_rejected",
+        detail: `Rejected phone request: ${reqRec.phoneLabel}`,
+        ip: getClientIp(req)
+      });
+      vehicleStore.save();
+      emitVehicleEvent(ctx.vehicle.vehicleId, "pairing_resolved", { requestId, status: "rejected" });
+      res.json({ ok: true, status: "rejected" });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const deviceId = `dev_${crypto2.randomBytes(10).toString("hex")}`;
+    const device = {
+      deviceId,
+      vehicleId: ctx.vehicle.vehicleId,
+      role: "phone",
+      label: reqRec.phoneLabel,
+      userAgentSummary: reqRec.userAgentSummary,
+      createdAt: nowIso,
+      lastSeenAt: nowIso,
+      revokedAt: null
+    };
+    vehicleStore.data.devices[deviceId] = device;
+    const rawToken = createSessionForDevice(ctx.vehicle.vehicleId, deviceId, "phone");
+    reqRec.status = "approved";
+    reqRec.resolvedSessionTokenTemp = rawToken;
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: "vehicle",
+      action: "pairing_approved",
+      detail: `Approved phone device: ${reqRec.phoneLabel}`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "pairing_resolved", {
+      requestId,
+      status: "approved",
+      deviceId
+    });
+    res.json({ ok: true, status: "approved", vehicle: serializeVehiclePublic(ctx.vehicle) });
+  });
+  app.delete("/api/vehicle/devices/:deviceId", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const targetId = req.params.deviceId;
+    const dev = vehicleStore.data.devices[targetId];
+    if (!dev || dev.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u062C\u0647\u0627\u0632 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    dev.revokedAt = nowIso;
+    for (const s of Object.values(vehicleStore.data.sessions)) {
+      if (s.deviceId === targetId && !s.revokedAt) s.revokedAt = nowIso;
+    }
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "device_revoked",
+      detail: `Revoked device ${dev.label} (${dev.deviceId})`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "device_revoked", { deviceId: targetId });
+    res.json({ ok: true, vehicle: serializeVehiclePublic(ctx.vehicle) });
+  });
+  app.get("/api/vehicle/videos", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const q = sanitizeDisplayText(req.query.q, 80).toLowerCase();
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const all = Object.values(vehicleStore.data.videos).filter((v) => v.vehicleId === ctx.vehicle.vehicleId).filter((v) => !q || v.title.toLowerCase().includes(q) || v.originalFileName.toLowerCase().includes(q)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const slice = all.slice(offset, offset + limit).map(serializeVideo);
+    res.json({
+      ok: true,
+      total: all.length,
+      offset,
+      limit,
+      hasMore: offset + limit < all.length,
+      carOnline: isVehicleOnline(ctx.vehicle),
+      lastSeenAt: ctx.vehicle.lastSeenAt,
+      items: slice
+    });
+  });
+  app.post("/api/vehicle/videos/upload/init", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const ip = getClientIp(req);
+    if (!checkRate(`upl_init:${ctx.vehicle.vehicleId}:${ip}`, 40, 6e4)) {
+      res.status(429).json({ ok: false, error: "\u0637\u0644\u0628\u0627\u062A \u0631\u0641\u0639 \u0643\u062B\u064A\u0631\u0629 \u062C\u062F\u064B\u0627. \u0627\u0646\u062A\u0638\u0631 \u0642\u0644\u064A\u0644\u064B\u0627." });
+      return;
+    }
+    const totalSizeBytes = Math.round(Number(req.body?.totalSizeBytes));
+    const durationSec = Math.max(0, Math.min(86400, Number(req.body?.durationSec) || 0));
+    const originalFileName = sanitizeDisplayText(req.body?.originalFileName, 140, "video.mp4");
+    const title = sanitizeDisplayText(
+      req.body?.title,
+      100,
+      originalFileName.replace(/\.[a-z0-9]{2,5}$/i, "")
+    );
+    const claimedMimeType = sanitizeDisplayText(req.body?.mimeType, 80, "video/mp4").toLowerCase();
+    const expectedSha256 = typeof req.body?.sha256 === "string" && /^[a-f0-9]{64}$/i.test(req.body.sha256) ? req.body.sha256.toLowerCase() : null;
+    if (!Number.isFinite(totalSizeBytes) || totalSizeBytes < 64 || totalSizeBytes > MAX_VIDEO_FILE_BYTES) {
+      res.status(400).json({
+        ok: false,
+        error: `\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D (\u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 ${(MAX_VIDEO_FILE_BYTES / (1024 * 1024 * 1024)).toFixed(1)} \u062C\u064A\u062C\u0627\u0628\u0627\u064A\u062A \u0644\u0644\u0631\u0641\u0639 \u0627\u0644\u0648\u0627\u062D\u062F).`
+      });
+      return;
+    }
+    if (/\.(exe|msi|apk|sh|bat|cmd|js|mjs|html|htm|svg|php|py|jar|zip)$/i.test(originalFileName)) {
+      vehicleStore.audit({
+        vehicleId: ctx.vehicle.vehicleId,
+        actorDeviceId: ctx.device.deviceId,
+        actorRole: ctx.session.role,
+        action: "video_upload_rejected",
+        detail: `Rejected disallowed extension: ${originalFileName}`,
+        ip
+      });
+      vehicleStore.save();
+      res.status(400).json({ ok: false, error: "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D \u0628\u0647. \u0627\u0631\u0641\u0639 \u0645\u0644\u0641 \u0641\u064A\u062F\u064A\u0648 \u0635\u0627\u0644\u062D\u064B\u0627 \u0641\u0642\u0637." });
+      return;
+    }
+    const uploadId = `upl_${crypto2.randomBytes(12).toString("hex")}`;
+    const tmpFile = getTempUploadFilePath(uploadId);
+    if (!tmpFile) {
+      res.status(500).json({ ok: false, error: "\u0641\u0634\u0644 \u0625\u0646\u0634\u0627\u0621 \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0624\u0642\u062A\u0629." });
+      return;
+    }
+    fs2.writeFileSync(tmpFile, Buffer.alloc(0));
+    const rec = {
+      uploadId,
+      vehicleId: ctx.vehicle.vehicleId,
+      deviceId: ctx.device.deviceId,
+      title: title || "\u0641\u064A\u062F\u064A\u0648 \u062C\u062F\u064A\u062F",
+      originalFileName,
+      claimedMimeType,
+      totalSizeBytes,
+      durationSec,
+      expectedSha256,
+      receivedBytes: 0,
+      receivedChunkIndexes: [],
+      detectedMimeType: null,
+      detectedExtension: null,
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 24 * 36e5,
+      completedVideoId: null
+    };
+    vehicleStore.data.uploads[uploadId] = rec;
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "video_upload_started",
+      detail: `Started upload ${uploadId} (${totalSizeBytes} B)`,
+      ip
+    });
+    vehicleStore.save();
+    res.status(201).json({
+      ok: true,
+      uploadId,
+      chunkSizeBytes: CHUNK_SIZE_BYTES,
+      totalChunks: Math.ceil(totalSizeBytes / CHUNK_SIZE_BYTES)
+    });
+  });
+  app.get("/api/vehicle/videos/upload/:uploadId/status", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const up = vehicleStore.data.uploads[req.params.uploadId];
+    if (!up || up.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(404).json({ ok: false, error: "\u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+      return;
+    }
+    res.json({
+      ok: true,
+      uploadId: up.uploadId,
+      totalSizeBytes: up.totalSizeBytes,
+      receivedBytes: up.receivedBytes,
+      receivedChunkIndexes: up.receivedChunkIndexes,
+      completedVideoId: up.completedVideoId
+    });
+  });
+  app.put(
+    "/api/vehicle/videos/upload/:uploadId/chunk",
+    (req, res, next) => {
+      const chunks = [];
+      let total = 0;
+      const maxChunk = CHUNK_SIZE_BYTES + 256 * 1024;
+      req.on("data", (d) => {
+        total += d.length;
+        if (total > maxChunk) {
+          res.status(413).json({ ok: false, error: "\u062D\u062C\u0645 \u0627\u0644\u062C\u0632\u0621 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u0645\u0633\u0645\u0648\u062D." });
+          req.destroy();
+          return;
+        }
+        chunks.push(d);
+      });
+      req.on("end", () => {
+        if (!res.headersSent) {
+          req.rawChunkBuffer = Buffer.concat(chunks);
+          next();
+        }
+      });
+      req.on("error", () => {
+        if (!res.headersSent) res.status(400).json({ ok: false, error: "\u062A\u0639\u0630\u0631 \u0627\u0633\u062A\u0644\u0627\u0645 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062C\u0632\u0621." });
+      });
+    },
+    (req, res) => {
+      const ctx = requireAuth(req, res);
+      if (!ctx) return;
+      const up = vehicleStore.data.uploads[req.params.uploadId];
+      if (!up || up.vehicleId !== ctx.vehicle.vehicleId) {
+        res.status(404).json({ ok: false, error: "\u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+        return;
+      }
+      if (up.completedVideoId) {
+        res.status(409).json({ ok: false, error: "\u062A\u0645 \u0625\u0643\u0645\u0627\u0644 \u0647\u0630\u0647 \u0627\u0644\u062C\u0644\u0633\u0629 \u0645\u0633\u0628\u0642\u064B\u0627." });
+        return;
+      }
+      const chunkIndex = Number(req.query.index);
+      const maxChunks = Math.ceil(up.totalSizeBytes / CHUNK_SIZE_BYTES);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= maxChunks) {
+        res.status(400).json({ ok: false, error: "\u0631\u0642\u0645 \u0627\u0644\u062C\u0632\u0621 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+        return;
+      }
+      const buf = req.rawChunkBuffer;
+      if (!buf || buf.length === 0) {
+        res.status(400).json({ ok: false, error: "\u0627\u0644\u062C\u0632\u0621 \u0627\u0644\u0645\u0631\u0633\u0644 \u0641\u0627\u0631\u063A." });
+        return;
+      }
+      const tmpFile = getTempUploadFilePath(up.uploadId);
+      if (!tmpFile) {
+        res.status(500).json({ ok: false, error: "\u0645\u0633\u0627\u0631 \u0631\u0641\u0639 \u063A\u064A\u0631 \u0622\u0645\u0646." });
+        return;
+      }
+      if (chunkIndex === 0) {
+        const detected = detectVideoContainerFromMagicBytes(buf);
+        if (!detected) {
+          try {
+            if (fs2.existsSync(tmpFile)) fs2.unlinkSync(tmpFile);
+          } catch {
+          }
+          delete vehicleStore.data.uploads[up.uploadId];
+          vehicleStore.audit({
+            vehicleId: ctx.vehicle.vehicleId,
+            actorDeviceId: ctx.device.deviceId,
+            actorRole: ctx.session.role,
+            action: "video_upload_rejected",
+            detail: `Rejected invalid magic bytes for ${up.originalFileName}`,
+            ip: getClientIp(req)
+          });
+          vehicleStore.save();
+          res.status(415).json({
+            ok: false,
+            error: "\u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u0645\u0644\u0641: \u0627\u0644\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0641\u0639\u0644\u064A \u0644\u064A\u0633 \u0641\u064A\u062F\u064A\u0648 \u0635\u0627\u0644\u062D\u064B\u0627 (\u0641\u062D\u0635 \u0627\u0644\u0628\u0635\u0645\u0629 \u0627\u0644\u062B\u0646\u0627\u0626\u064A\u0629 \u0641\u0634\u0644)."
+          });
+          return;
+        }
+        up.detectedMimeType = detected.mimeType;
+        up.detectedExtension = detected.extension;
+      }
+      const offset = chunkIndex * CHUNK_SIZE_BYTES;
+      if (offset + buf.length > up.totalSizeBytes) {
+        res.status(400).json({ ok: false, error: "\u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u062A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062C\u0645 \u0627\u0644\u0645\u0639\u0644\u0646 \u0644\u0644\u0645\u0644\u0641." });
+        return;
+      }
+      const fd = fs2.openSync(tmpFile, fs2.existsSync(tmpFile) ? "r+" : "w+");
+      try {
+        fs2.writeSync(fd, buf, 0, buf.length, offset);
+      } finally {
+        fs2.closeSync(fd);
+      }
+      if (!up.receivedChunkIndexes.includes(chunkIndex)) {
+        up.receivedChunkIndexes.push(chunkIndex);
+        up.receivedChunkIndexes.sort((a, b) => a - b);
+        up.receivedBytes += buf.length;
+      }
+      vehicleStore.save();
+      res.json({
+        ok: true,
+        chunkIndex,
+        receivedBytes: up.receivedBytes,
+        totalSizeBytes: up.totalSizeBytes
+      });
+    }
+  );
+  app.post("/api/vehicle/videos/upload/:uploadId/complete", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const up = vehicleStore.data.uploads[req.params.uploadId];
+    if (!up || up.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(404).json({ ok: false, error: "\u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+      return;
+    }
+    const totalChunks = Math.ceil(up.totalSizeBytes / CHUNK_SIZE_BYTES);
+    if (up.receivedChunkIndexes.length < totalChunks || !up.detectedMimeType || !up.detectedExtension) {
+      res.status(400).json({
+        ok: false,
+        error: "\u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0646\u0642\u0644 \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F. \u0644\u0627 \u064A\u064F\u0636\u0627\u0641 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u062C\u0632\u0627\u0621."
+      });
+      return;
+    }
+    const tmpFile = getTempUploadFilePath(up.uploadId);
+    if (!tmpFile || !fs2.existsSync(tmpFile)) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0624\u0642\u062A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    const stat = fs2.statSync(tmpFile);
+    if (stat.size !== up.totalSizeBytes) {
+      res.status(400).json({
+        ok: false,
+        error: "\u0641\u0634\u0644 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0633\u0644\u0627\u0645\u0629 \u0627\u0644\u0645\u0644\u0641 (\u0639\u062F\u0645 \u062A\u0637\u0627\u0628\u0642 \u0627\u0644\u062D\u062C\u0645)."
+      });
+      return;
+    }
+    const hash = crypto2.createHash("sha256");
+    const fd = fs2.openSync(tmpFile, "r");
+    const ioBuf = Buffer.alloc(64 * 1024);
+    try {
+      let bytesRead = 0;
+      while ((bytesRead = fs2.readSync(fd, ioBuf, 0, ioBuf.length, null)) > 0) {
+        hash.update(bytesRead === ioBuf.length ? ioBuf : ioBuf.subarray(0, bytesRead));
+      }
+    } finally {
+      fs2.closeSync(fd);
+    }
+    const serverSha256 = hash.digest("hex");
+    if (up.expectedSha256 && up.expectedSha256 !== serverSha256) {
+      try {
+        fs2.unlinkSync(tmpFile);
+      } catch {
+      }
+      delete vehicleStore.data.uploads[up.uploadId];
+      vehicleStore.save();
+      res.status(400).json({ ok: false, error: "\u0641\u0634\u0644 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0628\u0635\u0645\u0629 \u0627\u0644\u0645\u0644\u0641 (SHA-256). \u0623\u0639\u062F \u0627\u0644\u0631\u0641\u0639." });
+      return;
+    }
+    const videoId = `vid_${crypto2.randomBytes(12).toString("hex")}`;
+    const storageKey = `${videoId}.${up.detectedExtension}`;
+    const vehDir = getVehicleVideosDir(ctx.vehicle.vehicleId);
+    const destPath = getVideoFilePath(ctx.vehicle.vehicleId, storageKey);
+    if (!vehDir || !destPath) {
+      res.status(500).json({ ok: false, error: "\u0641\u0634\u0644 \u062A\u0623\u0645\u064A\u0646 \u0645\u0633\u0627\u0631 \u0627\u0644\u062A\u062E\u0632\u064A\u0646." });
+      return;
+    }
+    fs2.mkdirSync(vehDir, { recursive: true });
+    fs2.renameSync(tmpFile, destPath);
+    try {
+      fs2.chmodSync(destPath, 384);
+    } catch {
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const carOnline = isVehicleOnline(ctx.vehicle);
+    const video = {
+      videoId,
+      vehicleId: ctx.vehicle.vehicleId,
+      title: up.title,
+      originalFileName: up.originalFileName,
+      mimeType: up.detectedMimeType,
+      extension: up.detectedExtension,
+      sizeBytes: up.totalSizeBytes,
+      durationSec: up.durationSec,
+      sha256: serverSha256,
+      storageKey,
+      syncStatus: ctx.session.role === "vehicle" ? "synced_car" : carOnline ? "pending_car" : "ready",
+      carSyncedAt: ctx.session.role === "vehicle" ? nowIso : null,
+      deleteRequestedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      uploadedByDeviceId: ctx.device.deviceId
+    };
+    vehicleStore.data.videos[videoId] = video;
+    up.completedVideoId = videoId;
+    delete vehicleStore.data.uploads[up.uploadId];
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "video_upload_completed",
+      detail: `Committed verified ${video.mimeType} (${video.sizeBytes} B) ${videoId}`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    const serialized = serializeVideo(video);
+    emitVehicleEvent(ctx.vehicle.vehicleId, "video_added", { video: serialized, carOnline });
+    res.status(201).json({
+      ok: true,
+      carOnline,
+      video: serialized,
+      message: carOnline ? "\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0644\u0641 \u0648\u0625\u0631\u0633\u0627\u0644\u0647 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627 \u0625\u0644\u0649 \u0634\u0627\u0634\u0629 \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u0627\u0644\u0645\u062A\u0635\u0644\u0629." : "\u062A\u0645 \u062D\u0641\u0638 \u0627\u0644\u0645\u0644\u0641 \u0645\u0624\u0642\u062A\u064B\u0627 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u063A\u064A\u0631 \u0645\u062A\u0635\u0644\u0629 \u0627\u0644\u0622\u0646 \u2014 \u0633\u064A\u0635\u0644 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627 \u0639\u0646\u062F \u0639\u0648\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644."
+    });
+  });
+  app.delete("/api/vehicle/videos/upload/:uploadId", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const up = vehicleStore.data.uploads[req.params.uploadId];
+    if (!up || up.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(404).json({ ok: false, error: "\u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+      return;
+    }
+    const tmpFile = getTempUploadFilePath(up.uploadId);
+    if (tmpFile && fs2.existsSync(tmpFile)) {
+      try {
+        fs2.unlinkSync(tmpFile);
+      } catch {
+      }
+    }
+    delete vehicleStore.data.uploads[up.uploadId];
+    vehicleStore.save();
+    res.json({ ok: true });
+  });
+  app.get("/api/vehicle/videos/:videoId/stream", (req, res) => {
+    const ctx = authenticateRequest(req);
+    if (!ctx) {
+      res.status(401).json({ ok: false, error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D. \u064A\u0644\u0632\u0645 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644." });
+      return;
+    }
+    const video = vehicleStore.data.videos[req.params.videoId];
+    if (!video) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    if (video.vehicleId !== ctx.vehicle.vehicleId) {
+      vehicleStore.audit({
+        vehicleId: ctx.vehicle.vehicleId,
+        actorDeviceId: ctx.device.deviceId,
+        actorRole: ctx.session.role,
+        action: "video_stream_denied",
+        detail: `Denied cross-vehicle stream attempt for ${video.videoId}`,
+        ip: getClientIp(req)
+      });
+      vehicleStore.save();
+      res.status(403).json({ ok: false, error: "\u0644\u0627 \u062A\u0645\u0644\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0641\u064A\u062F\u064A\u0648 \u0633\u064A\u0627\u0631\u0629 \u0623\u062E\u0631\u0649." });
+      return;
+    }
+    const filePath = getVideoFilePath(video.vehicleId, video.storageKey);
+    if (!filePath || !fs2.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: "\u0645\u0644\u0641 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+      return;
+    }
+    res.setHeader("Content-Type", video.mimeType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Video-SHA256", video.sha256);
+    res.sendFile(filePath, { acceptRanges: true, dotfiles: "ignore" });
+  });
+  app.patch("/api/vehicle/videos/:videoId", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const video = vehicleStore.data.videos[req.params.videoId];
+    if (!video) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    if (video.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(403).json({ ok: false, error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0628\u062A\u0639\u062F\u064A\u0644 \u0641\u064A\u062F\u064A\u0648 \u0633\u064A\u0627\u0631\u0629 \u0623\u062E\u0631\u0649." });
+      return;
+    }
+    const newTitle = sanitizeDisplayText(req.body?.title, 100);
+    if (!newTitle) {
+      res.status(400).json({ ok: false, error: "\u0627\u0633\u0645 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0644\u0627 \u064A\u0645\u0643\u0646 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0641\u0627\u0631\u063A\u064B\u0627." });
+      return;
+    }
+    video.title = newTitle;
+    video.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "video_renamed",
+      detail: `Renamed ${video.videoId} to "${newTitle}"`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    const serialized = serializeVideo(video);
+    emitVehicleEvent(ctx.vehicle.vehicleId, "video_updated", { video: serialized });
+    res.json({ ok: true, video: serialized });
+  });
+  app.post("/api/vehicle/videos/:videoId/ack-synced", (req, res) => {
+    const ctx = requireAuth(req, res, { role: "vehicle" });
+    if (!ctx) return;
+    const video = vehicleStore.data.videos[req.params.videoId];
+    if (!video || video.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    video.syncStatus = "synced_car";
+    video.carSyncedAt = nowIso;
+    video.updatedAt = nowIso;
+    if (!ctx.vehicle.syncedVideoIds.includes(video.videoId)) {
+      ctx.vehicle.syncedVideoIds.push(video.videoId);
+    }
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "video_updated", { video: serializeVideo(video) });
+    res.json({ ok: true, video: serializeVideo(video) });
+  });
+  app.delete("/api/vehicle/videos/:videoId", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const video = vehicleStore.data.videos[req.params.videoId];
+    if (!video) {
+      res.status(404).json({ ok: false, error: "\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      return;
+    }
+    if (video.vehicleId !== ctx.vehicle.vehicleId) {
+      res.status(403).json({ ok: false, error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0628\u062D\u0630\u0641 \u0641\u064A\u062F\u064A\u0648 \u0633\u064A\u0627\u0631\u0629 \u0623\u062E\u0631\u0649." });
+      return;
+    }
+    const carOnline = isVehicleOnline(ctx.vehicle);
+    const hardDeleteNow = ctx.session.role === "vehicle" || carOnline || req.query.force === "1";
+    if (hardDeleteNow) {
+      removeVideoFileQuietly(video.vehicleId, video.storageKey);
+      delete vehicleStore.data.videos[video.videoId];
+      ctx.vehicle.syncedVideoIds = ctx.vehicle.syncedVideoIds.filter((id) => id !== video.videoId);
+      vehicleStore.audit({
+        vehicleId: ctx.vehicle.vehicleId,
+        actorDeviceId: ctx.device.deviceId,
+        actorRole: ctx.session.role,
+        action: "video_deleted",
+        detail: `Deleted video ${video.videoId} (${video.title})`,
+        ip: getClientIp(req)
+      });
+      vehicleStore.save();
+      emitVehicleEvent(ctx.vehicle.vehicleId, "video_deleted", {
+        videoId: video.videoId,
+        carOnline
+      });
+      res.json({
+        ok: true,
+        videoId: video.videoId,
+        carOnline,
+        status: "deleted",
+        message: carOnline ? "\u062A\u0645 \u062D\u0630\u0641 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0648\u0625\u0631\u0633\u0627\u0644 \u0623\u0645\u0631 \u0627\u0644\u062D\u0630\u0641 \u0644\u0644\u0633\u064A\u0627\u0631\u0629 \u0627\u0644\u0645\u062A\u0635\u0644\u0629." : "\u062A\u0645 \u062D\u0630\u0641 \u0627\u0644\u0646\u0633\u062E\u0629 \u0645\u0646 \u0627\u0644\u062E\u0627\u062F\u0645."
+      });
+      return;
+    }
+    video.syncStatus = "delete_pending";
+    video.deleteRequestedAt = (/* @__PURE__ */ new Date()).toISOString();
+    video.updatedAt = video.deleteRequestedAt;
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "video_deleted",
+      detail: `Queued delete_pending for ${video.videoId} (vehicle offline)`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    emitVehicleEvent(ctx.vehicle.vehicleId, "video_updated", { video: serializeVideo(video) });
+    res.json({
+      ok: true,
+      videoId: video.videoId,
+      carOnline: false,
+      status: "delete_pending",
+      message: "\u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u063A\u064A\u0631 \u0645\u062A\u0635\u0644\u0629 \u0627\u0644\u0622\u0646. \u062A\u0645 \u062C\u062F\u0648\u0644\u0629 \u062D\u0630\u0641 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0648\u0633\u064A\u064F\u0646\u0641\u0630 \u0641\u0648\u0631 \u0639\u0648\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0627\u0644\u0633\u064A\u0627\u0631\u0629."
+    });
+  });
+  app.post("/api/vehicle/videos/bulk-delete", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const rawIds = Array.isArray(req.body?.videoIds) ? req.body.videoIds : [];
+    const ids = Array.from(
+      new Set(rawIds.filter((id) => typeof id === "string" && /^vid_[a-f0-9]+$/.test(id)))
+    ).slice(0, 100);
+    if (ids.length === 0) {
+      res.status(400).json({ ok: false, error: "\u0627\u062E\u062A\u0631 \u0641\u064A\u062F\u064A\u0648 \u0648\u0627\u062D\u062F\u064B\u0627 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0644\u0644\u062D\u0630\u0641." });
+      return;
+    }
+    const carOnline = isVehicleOnline(ctx.vehicle);
+    const deleted = [];
+    const pending = [];
+    const denied = [];
+    for (const id of ids) {
+      const video = vehicleStore.data.videos[id];
+      if (!video) continue;
+      if (video.vehicleId !== ctx.vehicle.vehicleId) {
+        denied.push(id);
+        continue;
+      }
+      if (ctx.session.role === "vehicle" || carOnline) {
+        removeVideoFileQuietly(video.vehicleId, video.storageKey);
+        delete vehicleStore.data.videos[id];
+        ctx.vehicle.syncedVideoIds = ctx.vehicle.syncedVideoIds.filter((x) => x !== id);
+        deleted.push(id);
+        emitVehicleEvent(ctx.vehicle.vehicleId, "video_deleted", { videoId: id, carOnline });
+      } else {
+        video.syncStatus = "delete_pending";
+        video.deleteRequestedAt = (/* @__PURE__ */ new Date()).toISOString();
+        video.updatedAt = video.deleteRequestedAt;
+        pending.push(id);
+        emitVehicleEvent(ctx.vehicle.vehicleId, "video_updated", { video: serializeVideo(video) });
+      }
+    }
+    vehicleStore.audit({
+      vehicleId: ctx.vehicle.vehicleId,
+      actorDeviceId: ctx.device.deviceId,
+      actorRole: ctx.session.role,
+      action: "video_bulk_deleted",
+      detail: `Bulk delete: ${deleted.length} deleted, ${pending.length} pending, ${denied.length} denied`,
+      ip: getClientIp(req)
+    });
+    vehicleStore.save();
+    res.json({
+      ok: true,
+      carOnline,
+      deleted,
+      pending,
+      denied,
+      message: carOnline ? `\u062A\u0645 \u062D\u0630\u0641 ${deleted.length} \u0641\u064A\u062F\u064A\u0648 \u0648\u0625\u0628\u0644\u0627\u063A \u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u0627\u0644\u0645\u062A\u0635\u0644\u0629.` : `\u0627\u0644\u0633\u064A\u0627\u0631\u0629 \u063A\u064A\u0631 \u0645\u062A\u0635\u0644\u0629 \u0627\u0644\u0622\u0646 \u2014 \u062A\u0645 \u062C\u062F\u0648\u0644\u0629 \u062D\u0630\u0641 ${pending.length} \u0641\u064A\u062F\u064A\u0648 \u0639\u0646\u062F \u0639\u0648\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644.`
+    });
+  });
+  app.get("/api/vehicle/audit", (req, res) => {
+    const ctx = requireAuth(req, res);
+    if (!ctx) return;
+    const entries = vehicleStore.data.auditLogs.filter((a) => a.vehicleId === ctx.vehicle.vehicleId).slice(0, 60);
+    res.json({ ok: true, items: entries });
+  });
+}
+
+// server.ts
+var __filename2 = fileURLToPath2(import.meta.url);
+var __dirname2 = path2.dirname(__filename2);
 var PORT = Number(process.env.PORT) || 3e3;
 var isProd = process.env.NODE_ENV === "production";
-var RELEASES_DIR = path.resolve(__dirname, "releases");
-var PRIVATE_DIR = path.resolve(__dirname, "private");
+var RELEASES_DIR = path2.resolve(__dirname2, "releases");
+var PRIVATE_DIR = path2.resolve(__dirname2, "private");
 var APK_FILE_NAME = "DRIVE-OS.apk";
-var RELEASES_APK_PATH = path.join(RELEASES_DIR, APK_FILE_NAME);
-var PRIVATE_APK_PATH = path.join(PRIVATE_DIR, APK_FILE_NAME);
+var RELEASES_APK_PATH = path2.join(RELEASES_DIR, APK_FILE_NAME);
+var PRIVATE_APK_PATH = path2.join(PRIVATE_DIR, APK_FILE_NAME);
 var APK_META = {
   version: "2.0.1",
   versionCode: 9,
@@ -1246,8 +2988,8 @@ var APK_META = {
   targetAndroid: "Android 14 (API 34)"
 };
 function resolveApkPath() {
-  if (fs.existsSync(RELEASES_APK_PATH)) return RELEASES_APK_PATH;
-  if (fs.existsSync(PRIVATE_APK_PATH)) return PRIVATE_APK_PATH;
+  if (fs3.existsSync(RELEASES_APK_PATH)) return RELEASES_APK_PATH;
+  if (fs3.existsSync(PRIVATE_APK_PATH)) return PRIVATE_APK_PATH;
   return null;
 }
 var cachedApkKey = "";
@@ -1302,14 +3044,14 @@ async function verifyLocalApk() {
       error: "APK file not found on server"
     };
   }
-  const stat = fs.statSync(apkPath);
+  const stat = fs3.statSync(apkPath);
   const cacheKey = `${apkPath}:${stat.size}:${stat.mtimeMs}`;
   if (cachedApkResult && cachedApkKey === cacheKey) {
     return { ...cachedApkResult, resolvedPath: apkPath };
   }
   try {
-    const buffer = fs.readFileSync(apkPath);
-    const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+    const buffer = fs3.readFileSync(apkPath);
+    const sha256 = crypto3.createHash("sha256").update(buffer).digest("hex");
     const zip = await JSZip.loadAsync(buffer);
     const hasManifest = Boolean(zip.file("AndroidManifest.xml"));
     const hasDex = Boolean(zip.file("classes.dex"));
@@ -1366,7 +3108,7 @@ async function verifyLocalApk() {
     };
   }
 }
-function getClientIp(req) {
+function getClientIp2(req) {
   const xff = req.headers["x-forwarded-for"];
   if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim();
   return req.socket.remoteAddress || "unknown";
@@ -1388,7 +3130,7 @@ function checkRateLimit(key, maxRequests, windowMs) {
   bucket.count += 1;
   return true;
 }
-var AUDIO_CACHE_DIR = path.resolve(__dirname, "releases", "audio-cache");
+var AUDIO_CACHE_DIR = path2.resolve(__dirname2, "releases", "audio-cache");
 var AUDIO_VOICE_STYLE = "Deep, warm, resonant, authoritative Classical Arabic male narrator voice in a calm, dignified, serene, and luxurious prestige commercial style. Crystal-clear Modern Standard Arabic (Fusha) pronunciation honoring every diacritic (tashkeel), letter articulation point (makharij), and natural measured breath pause at punctuation. Reverent, reassuring, soothing, and unhurried\u2014suitable for Islamic supplications and remembrances. Never robotic, never flat, never rushed, never shouting. Original vocal performance.";
 var GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || "";
 var audioAi = GEMINI_API_KEY ? new GoogleGenAI({
@@ -1413,12 +3155,57 @@ var ALLOWED_AUDIO_MIMES = /* @__PURE__ */ new Set([
 function sanitizeTtsText(verbatimArabic) {
   return verbatimArabic.replace(/\u06DD/g, "\u060C ").replace(/[\u06D6-\u06DC\u06DE-\u06ED]/g, " ").replace(/\s+،/g, "\u060C").replace(/،\s*،+/g, "\u060C").replace(/\s+/g, " ").trim();
 }
-function safeAudioCachePath(id) {
+function safeAudioCachePath(id, ext = "wav") {
   const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "");
-  return path.join(AUDIO_CACHE_DIR, `${safeId}.wav`);
+  return path2.join(AUDIO_CACHE_DIR, `${safeId}.${ext}`);
 }
 function hasValidWavHeader(buf) {
   return buf.length > 44 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WAVE";
+}
+var mp3TranscodeInFlight = /* @__PURE__ */ new Map();
+function ensureMp3FromWav(id, wavPath) {
+  const mp3Path = safeAudioCachePath(id, "mp3");
+  try {
+    if (fs3.existsSync(mp3Path) && fs3.statSync(mp3Path).size > 256) {
+      return Promise.resolve(mp3Path);
+    }
+  } catch {
+  }
+  const inflight = mp3TranscodeInFlight.get(id);
+  if (inflight) return inflight;
+  const task = new Promise((resolve) => {
+    fs3.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+    const tmpPath = `${mp3Path}.${process.pid}.${Date.now()}.tmp.mp3`;
+    execFile(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-i", wavPath, "-vn", "-ar", "44100", "-ac", "1", "-codec:a", "libmp3lame", "-b:a", "96k", tmpPath],
+      { timeout: 25e3 },
+      (err) => {
+        if (err) {
+          try {
+            fs3.rmSync(tmpPath, { force: true });
+          } catch {
+          }
+          resolve(null);
+          return;
+        }
+        try {
+          if (fs3.existsSync(tmpPath) && fs3.statSync(tmpPath).size > 256) {
+            fs3.renameSync(tmpPath, mp3Path);
+            resolve(mp3Path);
+            return;
+          }
+          fs3.rmSync(tmpPath, { force: true });
+        } catch {
+        }
+        resolve(null);
+      }
+    );
+  }).finally(() => {
+    mp3TranscodeInFlight.delete(id);
+  });
+  mp3TranscodeInFlight.set(id, task);
+  return task;
 }
 var ttsInFlight = /* @__PURE__ */ new Map();
 async function synthesizeAuthenticArabicWav(id, textAr) {
@@ -1498,11 +3285,11 @@ async function synthesizeAuthenticArabicWav(id, textAr) {
     try {
       const buf = await attempt.run();
       if (buf && hasValidWavHeader(buf)) {
-        fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+        fs3.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
         const target = safeAudioCachePath(id);
         const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-        fs.writeFileSync(tmp, buf);
-        fs.renameSync(tmp, target);
+        fs3.writeFileSync(tmp, buf);
+        fs3.renameSync(tmp, target);
         return { wavBuffer: buf, modelUsed: attempt.model };
       }
       lastError = new Error(`Model ${attempt.model} returned invalid or empty audio`);
@@ -1525,12 +3312,13 @@ async function startServer() {
   app.set("trust proxy", 1);
   const defaultJsonParser = express.json({ limit: "1mb" });
   app.use((req, res, next) => {
-    if (req.path === "/api/audio/transcribe") {
+    if (req.path === "/api/audio/transcribe" || req.path.startsWith("/api/vehicle/videos/upload/") && req.path.endsWith("/chunk")) {
       next();
       return;
     }
     defaultJsonParser(req, res, next);
   });
+  registerVehicleRoutes(app);
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
@@ -1547,7 +3335,7 @@ async function startServer() {
   });
   const streamFreeApk = async (req, res) => {
     if (req.method !== "HEAD") {
-      const ip = getClientIp(req);
+      const ip = getClientIp2(req);
       if (!checkRateLimit(`apk:${ip}`, 40, 6e4)) {
         res.status(429).json({
           error: "Too many download requests. Please try again in a minute."
@@ -1831,15 +3619,29 @@ async function startServer() {
     }
   });
   app.get("/api/audio/catalog", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
     const items = AUDIO_CATALOG.map((entry) => {
-      const filePath = safeAudioCachePath(entry.id);
+      const mp3Path = safeAudioCachePath(entry.id, "mp3");
+      const wavPath = safeAudioCachePath(entry.id, "wav");
       let cached = false;
       let sizeBytes = 0;
+      let format = null;
       try {
-        if (fs.existsSync(filePath)) {
-          const stat = fs.statSync(filePath);
-          cached = stat.size > 44;
-          sizeBytes = stat.size;
+        if (fs3.existsSync(mp3Path)) {
+          const stat = fs3.statSync(mp3Path);
+          if (stat.size > 256) {
+            cached = true;
+            sizeBytes = stat.size;
+            format = "mp3";
+          }
+        }
+        if (!cached && fs3.existsSync(wavPath)) {
+          const stat = fs3.statSync(wavPath);
+          if (stat.size > 44) {
+            cached = true;
+            sizeBytes = stat.size;
+            format = "wav";
+          }
         }
       } catch {
       }
@@ -1849,6 +3651,7 @@ async function startServer() {
         titleAr: entry.titleAr,
         titleEn: entry.titleEn,
         cached,
+        format,
         sizeBytes
       };
     });
@@ -1856,35 +3659,58 @@ async function startServer() {
     res.json({
       ok: true,
       engineAvailable: Boolean(audioAi),
+      defaultFormat: "mp3",
       totalItems: items.length,
       cachedItems: items.filter((it) => it.cached).length,
       items
     });
   });
+  app.options("/api/audio/tts", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type");
+    res.status(204).end();
+  });
   app.get("/api/audio/tts", async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, X-Audio-Format, X-Audio-Source");
     const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    const requestedFormat = req.query.format === "wav" ? "wav" : "mp3";
     const entry = AUDIO_CATALOG_MAP.get(id);
     if (!entry) {
       res.status(404).json({ ok: false, error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0630\u0643\u0631 \u0623\u0648 \u0627\u0644\u062F\u0639\u0627\u0621 \u063A\u064A\u0631 \u0645\u0639\u062A\u0645\u062F." });
       return;
     }
-    const cachePath = safeAudioCachePath(entry.id);
+    const sendAudioFile = (filePath, mime, fmt, source) => {
+      res.setHeader("Content-Type", mime);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("X-Audio-Format", fmt);
+      res.setHeader("X-Audio-Source", source);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.sendFile(filePath, { acceptRanges: true, dotfiles: "ignore" });
+    };
+    const mp3CachePath = safeAudioCachePath(entry.id, "mp3");
+    const wavCachePath = safeAudioCachePath(entry.id, "wav");
     try {
-      if (fs.existsSync(cachePath)) {
-        const stat = fs.statSync(cachePath);
-        if (stat.size > 44) {
-          res.setHeader("Content-Type", "audio/wav");
-          res.setHeader("Accept-Ranges", "bytes");
-          res.setHeader("Cache-Control", "public, max-age=86400");
-          res.setHeader("X-Audio-Source", "cache");
-          res.setHeader("X-Content-Type-Options", "nosniff");
-          res.sendFile(cachePath, { acceptRanges: true, dotfiles: "ignore" });
-          return;
+      if (requestedFormat === "mp3" && fs3.existsSync(mp3CachePath) && fs3.statSync(mp3CachePath).size > 256) {
+        sendAudioFile(mp3CachePath, "audio/mpeg", "mp3", "cache");
+        return;
+      }
+      if (fs3.existsSync(wavCachePath) && fs3.statSync(wavCachePath).size > 44) {
+        if (requestedFormat === "mp3") {
+          const converted = await ensureMp3FromWav(entry.id, wavCachePath);
+          if (converted) {
+            sendAudioFile(converted, "audio/mpeg", "mp3", "cache");
+            return;
+          }
         }
+        sendAudioFile(wavCachePath, "audio/wav", "wav", "cache");
+        return;
       }
     } catch {
     }
-    const ip = getClientIp(req);
+    const ip = getClientIp2(req);
     if (!checkRateLimit(`tts:${ip}`, 35, 6e4)) {
       res.status(429).json({
         ok: false,
@@ -1901,12 +3727,20 @@ async function startServer() {
         ttsInFlight.set(entry.id, pending);
       }
       const { wavBuffer, modelUsed } = await pending;
+      res.setHeader("X-Audio-Model", modelUsed);
+      if (requestedFormat === "mp3") {
+        const converted = await ensureMp3FromWav(entry.id, wavCachePath);
+        if (converted) {
+          sendAudioFile(converted, "audio/mpeg", "mp3", "generated");
+          return;
+        }
+      }
       res.setHeader("Content-Type", "audio/wav");
       res.setHeader("Content-Length", String(wavBuffer.length));
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("X-Audio-Format", "wav");
       res.setHeader("X-Audio-Source", "generated");
-      res.setHeader("X-Audio-Model", modelUsed);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.status(200).send(wavBuffer);
     } catch (error) {
@@ -1933,7 +3767,7 @@ async function startServer() {
         });
         return;
       }
-      const ip = getClientIp(req);
+      const ip = getClientIp2(req);
       if (!checkRateLimit(`stt:${ip}`, 20, 6e4)) {
         res.status(429).json({
           ok: false,
@@ -2004,11 +3838,11 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, "dist");
+    const distDir = path2.resolve(__dirname2, "dist");
     app.use(express.static(distDir));
     app.get("*", (_req, res) => {
-      const indexFile = path.join(distDir, "index.html");
-      if (fs.existsSync(indexFile)) {
+      const indexFile = path2.join(distDir, "index.html");
+      if (fs3.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {
         res.status(404).send("Build missing. Run npm run build.");

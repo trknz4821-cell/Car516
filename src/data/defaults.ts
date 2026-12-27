@@ -117,6 +117,17 @@ export const DEFAULT_FOLDERS: AppFolder[] = [
   { id: 'media', nameAr: 'الوسائط', nameEn: 'Media' },
 ];
 
+export const DEFAULT_REAR_CAMERA_SETTINGS: NonNullable<DriveDesignConfig['rearCamera']> = {
+  enabled: false,
+  autoStart: false,
+  continuousMode: false,
+  displayMode: 'hidden',
+  selectedDeviceId: null,
+  mirrorHorizontal: true,
+  showGuideLines: false,
+  respectReverseGear: true,
+};
+
 export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
   id: 'default-mercedes-luxury',
   schemaVersion: '1.0.0',
@@ -215,6 +226,7 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
     showButtonOnHome: true,
     autoReadAloud: false,
   },
+  rearCamera: DEFAULT_REAR_CAMERA_SETTINGS,
   androidPrefs: {
     autoLaunchOnBoot: true,
     setAsDefaultLauncher: false,

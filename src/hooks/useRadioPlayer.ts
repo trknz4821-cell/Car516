@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { RadioStation, VERIFIED_RADIO_STATIONS } from '../data/radioStations';
 import { persistGet, persistSet } from '../utils/storage';
+import { driveAudioEngine } from '../utils/driveAudioEngine';
 
 const STORAGE_RADIO_LAST_STATION = 'driveos_radio_last_station_v1';
 const STORAGE_RADIO_FAVORITES = 'driveos_radio_favorites_v1';
@@ -95,7 +96,17 @@ export function useRadioPlayer(isOnline: boolean) {
     setPlayState('stopped');
     setErrorMessageAr(null);
     setErrorMessageEn(null);
+    driveAudioEngine.releaseExternalFocus('radio-player');
   }, [destroyHls]);
+
+  useEffect(() => {
+    const unregister = driveAudioEngine.registerExternalSource('radio-player', () => {
+      stop();
+    });
+    return () => {
+      unregister();
+    };
+  }, [stop]);
 
   const fetchMeta = useCallback(async (station: RadioStation) => {
     if (!station.supportsIcy) {
@@ -142,6 +153,8 @@ export function useRadioPlayer(isOnline: boolean) {
         setErrorMessageEn('Internet Radio requires an active internet connection.');
         return;
       }
+
+      driveAudioEngine.claimExternalFocus('radio-player');
 
       if (!audioRef.current) {
         audioRef.current = new Audio();

@@ -8,7 +8,7 @@ import {
   ThemePreset,
   WeatherData,
 } from './types/driveos';
-import { DEFAULT_APK_RELEASE, DEFAULT_DESIGN_CONFIG } from './data/defaults';
+import { DEFAULT_APK_RELEASE, DEFAULT_DESIGN_CONFIG, DEFAULT_REAR_CAMERA_SETTINGS } from './data/defaults';
 import { THEME_PRESETS } from './data/themes';
 import { INITIAL_ADHKAR_LIBRARY } from './data/adhkar';
 import {
@@ -22,13 +22,22 @@ import { buildWeatherFromOpenMeteo } from './utils/weatherLogic';
 import { LivePrayerTimings, PrayerNameKey } from './utils/prayerTimes';
 import { GpsFix } from './utils/gpsEngine';
 import { useGpsLocation } from './hooks/useGpsLocation';
+import { useRearCamera } from './hooks/useRearCamera';
+import { useVehicleAccount } from './hooks/useVehicleAccount';
+import { hydrateRearCameraSettings } from './utils/rearCameraEngine';
 import { HomeView } from './components/views/HomeView';
 import { CarsView } from './components/views/CarsView';
 import { ThemesView } from './components/views/ThemesView';
 import { DesignerView } from './components/views/DesignerView';
 import { LiveCockpitScreen } from './components/cockpit/LiveCockpitScreen';
+import { VideoLibraryView } from './components/cockpit/VideoLibraryView';
+import { QuranPlayerModal } from './components/cockpit/QuranPlayerModal';
+import { GlobalAudioMiniBar } from './components/cockpit/GlobalAudioMiniBar';
 import { DownloadAndGuideView } from './components/views/DownloadAndGuideView';
 import { SettingsView } from './components/views/SettingsView';
+import { RearCameraSettingsView } from './components/views/RearCameraSettingsView';
+import { VehicleLinkView } from './components/views/VehicleLinkView';
+import { MobileControlView } from './components/views/MobileControlView';
 import { AccountView } from './components/views/AccountView';
 import { AdminView } from './components/views/AdminView';
 
@@ -175,10 +184,22 @@ class AppErrorBoundary extends React.Component<
 }
 
 function DriveOsApp() {
+  const [qrParams] = useState<{ username: string; code: string }>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      username: params.get('u') || '',
+      code: params.get('c') || '',
+    };
+  });
+
   const [view, setView] = useState<AppView>(() => {
     const params = new URLSearchParams(window.location.search);
+    const v = params.get('view');
+    if (v === 'remote') return 'remote';
+    if (v === 'pair') return 'pair';
+    if (v === 'videos') return 'videos';
     if (
-      params.get('view') === 'cockpit' ||
+      v === 'cockpit' ||
       params.get('autostart') === '1' ||
       window.location.hostname === 'appassets.driveos.local'
     ) {
@@ -187,6 +208,7 @@ function DriveOsApp() {
     return 'home';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [quranOpen, setQuranOpen] = useState(false);
 
   const [config, setConfig] = useState<DriveDesignConfig>(() => {
     try {
@@ -214,6 +236,7 @@ function DriveOsApp() {
               },
             },
             travelDua: { ...DEFAULT_DESIGN_CONFIG.travelDua, ...(parsed.travelDua || {}) },
+            rearCamera: hydrateRearCameraSettings(parsed.rearCamera, DEFAULT_REAR_CAMERA_SETTINGS),
             androidPrefs: {
               ...DEFAULT_DESIGN_CONFIG.androidPrefs,
               ...(parsed.androidPrefs || {}),
@@ -355,6 +378,46 @@ function DriveOsApp() {
     currentLon: config.prayer.longitude,
     onCityResolved: handleGpsCityResolved,
   });
+
+  const handleUpdateRearCameraSettings = useCallback(
+    (patch: Partial<NonNullable<DriveDesignConfig['rearCamera']>>) => {
+      setConfig((prev) => ({
+        ...prev,
+        rearCamera: {
+          ...DEFAULT_REAR_CAMERA_SETTINGS,
+          ...(prev.rearCamera || {}),
+          ...patch,
+        },
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [],
+  );
+
+  const rearCameraState = useRearCamera({
+    settings: {
+      ...DEFAULT_REAR_CAMERA_SETTINGS,
+      ...(config.rearCamera || {}),
+    },
+    onUpdateSettings: handleUpdateRearCameraSettings,
+    activeSurface:
+      view === 'cockpit' ? 'cockpit' : view === 'camera' || view === 'settings' ? 'camera_settings' : 'other',
+  });
+
+  const vehicleAccount = useVehicleAccount();
+  const autoProvisionAttemptedRef = useRef(false);
+
+  // Automatically create one unique cryptographic vehicle account on first launch inside cockpit/pair/videos
+  useEffect(() => {
+    if (
+      (view === 'cockpit' || view === 'pair' || view === 'videos') &&
+      !vehicleAccount.vehicle &&
+      !autoProvisionAttemptedRef.current
+    ) {
+      autoProvisionAttemptedRef.current = true;
+      void vehicleAccount.ensureVehicleAccount();
+    }
+  }, [view, vehicleAccount]);
 
   // Sync HTML dir, lang, and accent CSS variable
   useEffect(() => {
@@ -737,30 +800,41 @@ function DriveOsApp() {
   // Fullscreen live car cockpit mode (100% open & free on both web and APK!)
   if (view === 'cockpit') {
     return (
-      <LiveCockpitScreen
-        config={config}
-        adhkarLibrary={adhkarLibrary}
-        weather={weather}
-        weatherLoading={weatherLoading}
-        weatherError={weatherError}
-        livePrayerTimings={livePrayerTimings}
-        gpsState={gpsState}
-        onRefreshWeather={() => refreshWeather(true)}
-        fullscreenMode
-        onExitFullscreen={() => navigate('home')}
-        onOpenSettings={() => navigate('settings')}
-        onUpdateConfig={setConfig}
-        onNavigateView={navigate}
-        onToggleTvMode={() =>
-          setConfig((prev) => ({
-            ...prev,
-            androidPrefs: {
-              ...prev.androidPrefs,
-              tvRemoteMode: !prev.androidPrefs.tvRemoteMode,
-            },
-          }))
-        }
-      />
+      <>
+        <LiveCockpitScreen
+          config={config}
+          adhkarLibrary={adhkarLibrary}
+          weather={weather}
+          weatherLoading={weatherLoading}
+          weatherError={weatherError}
+          livePrayerTimings={livePrayerTimings}
+          gpsState={gpsState}
+          rearCamera={rearCameraState}
+          onRefreshWeather={() => refreshWeather(true)}
+          fullscreenMode
+          onExitFullscreen={() => navigate('home')}
+          onOpenSettings={() => navigate('settings')}
+          onUpdateConfig={setConfig}
+          onNavigateView={navigate}
+          onOpenQuran={() => setQuranOpen(true)}
+          onToggleTvMode={() =>
+            setConfig((prev) => ({
+              ...prev,
+              androidPrefs: {
+                ...prev.androidPrefs,
+                tvRemoteMode: !prev.androidPrefs.tvRemoteMode,
+              },
+            }))
+          }
+        />
+        <QuranPlayerModal
+          open={quranOpen}
+          onClose={() => setQuranOpen(false)}
+          lang={lang}
+          accentColor={config.accentColor}
+        />
+        <GlobalAudioMiniBar lang={lang} onOpenQuran={() => setQuranOpen(true)} />
+      </>
     );
   }
 
@@ -769,6 +843,7 @@ function DriveOsApp() {
     { id: 'cars', ar: 'السيارات', en: 'Cars' },
     { id: 'designer', ar: 'المصمم', en: 'Designer' },
     { id: 'themes', ar: 'الثيمات', en: 'Themes' },
+    { id: 'remote', ar: 'التحكم بالجوال', en: 'Remote' },
     { id: 'download', ar: 'التطبيق', en: 'App' },
   ];
 
@@ -857,6 +932,12 @@ function DriveOsApp() {
               </button>
             ))}
             <div className="border-t border-white/8 pt-2 grid grid-cols-2 gap-2 text-xs">
+              <button type="button" onClick={() => navigate('videos')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
+                {lang === 'ar' ? 'مكتبة الفيديوهات' : 'Videos'}
+              </button>
+              <button type="button" onClick={() => navigate('pair')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
+                {lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
+              </button>
               <button type="button" onClick={() => navigate('settings')} className="px-3 py-2 rounded-lg bg-white/6 text-zinc-200">
                 {lang === 'ar' ? 'الإعدادات' : 'Settings'}
               </button>
@@ -953,8 +1034,50 @@ function DriveOsApp() {
           <SettingsView
             config={config}
             gpsState={gpsState}
+            rearCamera={rearCameraState}
             onUpdateConfig={setConfig}
             onResetAllData={handleResetAllData}
+          />
+        )}
+
+        {view === 'camera' && (
+          <RearCameraSettingsView
+            language={lang}
+            settings={{
+              ...DEFAULT_REAR_CAMERA_SETTINGS,
+              ...(config.rearCamera || {}),
+            }}
+            camera={rearCameraState}
+            onUpdateSettings={handleUpdateRearCameraSettings}
+            onBack={() => navigate('cockpit')}
+          />
+        )}
+
+        {view === 'pair' && (
+          <VehicleLinkView
+            language={lang}
+            vehicleAccount={vehicleAccount}
+            onBack={() => navigate('cockpit')}
+          />
+        )}
+
+        {view === 'remote' && (
+          <MobileControlView
+            language={lang}
+            vehicleAccount={vehicleAccount}
+            initialUsername={qrParams.username}
+            initialCode={qrParams.code}
+          />
+        )}
+
+        {view === 'videos' && (
+          <VideoLibraryView
+            language={lang}
+            vehicleAccount={vehicleAccount}
+            speedKmh={gpsState.speedKmh}
+            drivingSafetyEnabled={config.androidPrefs.drivingSafetyMode}
+            onBack={() => navigate('cockpit')}
+            onOpenPairing={() => navigate('pair')}
           />
         )}
 
@@ -1004,6 +1127,15 @@ function DriveOsApp() {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-400">
+            <button type="button" onClick={() => navigate('videos')} className="hover:text-white transition-colors">
+              {lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
+            </button>
+            <button type="button" onClick={() => navigate('pair')} className="hover:text-white transition-colors">
+              {lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
+            </button>
+            <button type="button" onClick={() => navigate('remote')} className="hover:text-white transition-colors">
+              {lang === 'ar' ? 'لوحة الجوال' : 'Mobile Remote'}
+            </button>
             <button type="button" onClick={() => navigate('guide')} className="hover:text-white transition-colors">
               {lang === 'ar' ? 'شرح التثبيت' : 'Install Guide'}
             </button>
@@ -1034,6 +1166,13 @@ function DriveOsApp() {
           </div>
         </div>
       </footer>
+      <QuranPlayerModal
+        open={quranOpen}
+        onClose={() => setQuranOpen(false)}
+        lang={lang}
+        accentColor={config.accentColor}
+      />
+      <GlobalAudioMiniBar lang={lang} onOpenQuran={() => setQuranOpen(true)} />
     </div>
   );
 }

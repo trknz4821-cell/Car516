@@ -16,16 +16,36 @@
 :root {
   color-scheme: dark;
   --drive-accent: #3b82f6;
-  --drive-accent-soft: rgba(59, 130, 246, 0.14);
-  --drive-accent-glow: rgba(59, 130, 246, 0.28);
+  --drive-accent-soft: rgba(59, 130, 246, 0.16);
+  --drive-accent-glow: rgba(59, 130, 246, 0.34);
   --drive-bg: #060709;
-  --drive-surface: rgba(16, 19, 25, 0.78);
+  --drive-bg-subtle: #0d1016;
+  --drive-card-bg: #0e121a;
+  --drive-card-top: rgba(16, 20, 29, 0.84);
+  --drive-card-bottom: rgba(9, 11, 16, 0.9);
+  --drive-surface: rgba(14, 18, 26, 0.8);
+  --drive-btn-bg: #161c27;
+  --drive-btn-bg-soft: rgba(22, 28, 39, 0.86);
+  --drive-btn-text: #f1f3f6;
+  --drive-btn-border: #2a3344;
+  --drive-btn-pressed: #2563eb;
+  --drive-selected-bg: #3b82f6;
+  --drive-selected-soft: rgba(59, 130, 246, 0.2);
+  --drive-icon: #60a5fa;
+  --drive-clock: #f8fafc;
+  --drive-speed: #3b82f6;
+  --drive-speed-glow: rgba(59, 130, 246, 0.4);
+  --drive-text: #f1f3f6;
+  --drive-text-secondary: #9ca3af;
+  --drive-number: #f8fafc;
+  --drive-indicator: #10b981;
+  --drive-divider: #1f2633;
   --drive-border: rgba(255, 255, 255, 0.09);
 }
 
 html {
   background-color: var(--drive-bg);
-  color: #f1f3f6;
+  color: var(--drive-text);
   font-family: "Cairo", "Outfit", system-ui, sans-serif;
   scroll-behavior: smooth;
 }
@@ -37,7 +57,9 @@ html[dir="ltr"] {
 body {
   min-height: 100vh;
   background-color: var(--drive-bg);
+  color: var(--drive-text);
   overflow-x: hidden;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
 .font-display-num {
@@ -50,17 +72,45 @@ body {
 }
 
 .glass-panel {
-  background: rgba(14, 17, 23, 0.76);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: var(--drive-surface);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--drive-border);
+  color: var(--drive-text);
 }
 
 .glass-subtle {
-  background: rgba(18, 22, 30, 0.62);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--drive-card-top);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--drive-border);
+  color: var(--drive-text);
+}
+
+.drive-btn {
+  background-color: var(--drive-btn-bg);
+  color: var(--drive-btn-text);
+  border: 1px solid var(--drive-btn-border);
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.drive-btn:hover {
+  border-color: var(--drive-selected-bg);
+}
+
+.drive-btn:active {
+  background-color: var(--drive-btn-pressed);
+  transform: scale(0.98);
+}
+
+.drive-btn-selected {
+  background-color: var(--drive-selected-bg);
+  color: var(--drive-btn-text);
+  border: 1px solid var(--drive-selected-bg);
+}
+
+.drive-divider {
+  border-color: var(--drive-divider);
 }
 
 .accent-ring {
@@ -85,36 +135,61 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #090b0f;
+  background: var(--drive-bg);
 }
 ::-webkit-scrollbar-thumb {
-  background: #272d38;
+  background: var(--drive-divider);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a4252;
+  background: var(--drive-selected-bg);
 }
 
 .cockpit-shell {
-  background: radial-gradient(circle at 50% 0%, rgba(26, 33, 48, 0.45) 0%, #050608 55%, #030406 100%);
+  background-color: var(--drive-bg);
+  color: var(--drive-text);
 }
 
 .cockpit-pod {
-  background: linear-gradient(180deg, rgba(16, 20, 29, 0.78) 0%, rgba(9, 11, 16, 0.84) 100%);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: linear-gradient(180deg, var(--drive-card-top) 0%, var(--drive-card-bottom) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--drive-border);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 20px 50px -24px rgba(0, 0, 0, 0.85);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 18px 42px -24px rgba(0, 0, 0, 0.62);
 }
 
 .cockpit-bar {
-  background: linear-gradient(180deg, rgba(14, 17, 25, 0.84) 0%, rgba(8, 10, 15, 0.9) 100%);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  background: linear-gradient(180deg, var(--drive-card-top) 0%, var(--drive-card-bottom) 100%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--drive-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Balanced tier: lighter blur for mid-range Android head units */
+.perf-balanced .cockpit-pod,
+.perf-balanced .cockpit-bar,
+.perf-balanced .glass-panel,
+.perf-balanced .glass-subtle {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+/* Lite tier: zero blur & zero heavy animations for smooth 60fps on weak car screens */
+.perf-lite .cockpit-pod,
+.perf-lite .cockpit-bar,
+.perf-lite .glass-panel,
+.perf-lite .glass-subtle {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+.perf-lite .animate-studio-sweep,
+.perf-lite .animate-ambient-breathe,
+.perf-lite .weather-rain-drop {
+  animation: none !important;
 }
 
 @keyframes studioSweep {

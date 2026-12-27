@@ -1,3 +1,6 @@
+import type { CustomColorTheme } from '../utils/colorTheme';
+import type { SmartPrefs } from '../utils/smartPrefs';
+
 export type Language = 'ar' | 'en';
 
 export type AppView =
@@ -226,6 +229,8 @@ export interface DriveDesignConfig {
   prayer: PrayerSettings;
   travelDua: TravelDuaSettings;
   rearCamera?: RearCameraSettings;
+  customColors?: CustomColorTheme;
+  smartPrefs?: SmartPrefs;
   androidPrefs: {
     autoLaunchOnBoot: boolean;
     setAsDefaultLauncher: boolean;

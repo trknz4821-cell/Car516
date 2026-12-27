@@ -35,6 +35,13 @@ import { getGpsStatusMeta } from '../../utils/gpsEngine';
 import { UseRearCameraResult } from '../../hooks/useRearCamera';
 import { DEFAULT_REAR_CAMERA_SETTINGS } from '../../data/defaults';
 import { RearCameraSettingsView } from './RearCameraSettingsView';
+import { ColorThemeStudio } from '../settings/ColorThemeStudio';
+import {
+  CustomColorTheme,
+  DEFAULT_CUSTOM_THEME,
+  SavedCustomTheme,
+} from '../../utils/colorTheme';
+import { DEFAULT_SMART_PREFS, PerformanceTier } from '../../utils/smartPrefs';
 
 interface SettingsViewProps {
   config: DriveDesignConfig;
@@ -42,6 +49,11 @@ interface SettingsViewProps {
   rearCamera?: UseRearCameraResult;
   onUpdateConfig: (updater: (prev: DriveDesignConfig) => DriveDesignConfig) => void;
   onResetAllData: () => void;
+  savedColorThemes?: SavedCustomTheme[];
+  onChangeCustomColors?: (next: CustomColorTheme) => void;
+  onSaveNamedColorTheme?: (name: string, theme: CustomColorTheme) => void;
+  onDeleteSavedColorTheme?: (id: string) => void;
+  onResetDefaultColors?: () => void;
 }
 
 const ACCENT_OPTIONS = ['#3B82F6', '#D4AF37', '#10B981', '#EF4444', '#A855F7', '#06B6D4'];
@@ -52,6 +64,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   rearCamera,
   onUpdateConfig,
   onResetAllData,
+  savedColorThemes = [],
+  onChangeCustomColors,
+  onSaveNamedColorTheme,
+  onDeleteSavedColorTheme,
+  onResetDefaultColors,
 }) => {
   const lang = config.language;
   const [gpsMessage, setGpsMessage] = useState<string | null>(null);
@@ -60,8 +77,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newAppUrl, setNewAppUrl] = useState('');
   const [cityModalOpen, setCityModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'display' | 'clock' | 'car' | 'apps' | 'gps' | 'camera' | 'prayer' | 'adhkar' | 'android'
-  >('display');
+    'colors' | 'display' | 'clock' | 'car' | 'apps' | 'gps' | 'camera' | 'prayer' | 'adhkar' | 'android'
+  >('colors');
 
   const nativeBridge =
     typeof window !== 'undefined'
@@ -229,6 +246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     brandModels.find((m) => m.id === config.carSelection?.modelId) || brandModels[0] || CAR_MODELS[0];
 
   const tabs: Array<{ id: typeof activeTab; ar: string; en: string }> = [
+    { id: 'colors', ar: 'الألوان والثيمات', en: 'Colors' },
     { id: 'display', ar: 'العرض', en: 'Display' },
     { id: 'clock', ar: 'الساعة', en: 'Clock' },
     { id: 'car', ar: 'السيارة', en: 'Vehicle' },
@@ -237,7 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'camera', ar: 'الكاميرا الخلفية', en: 'Rear Camera' },
     { id: 'prayer', ar: 'الصلاة', en: 'Prayer' },
     { id: 'adhkar', ar: 'الأذكار ودعاء السفر', en: 'Adhkar & Dua' },
-    { id: 'android', ar: 'النظام والبيانات', en: 'System' },
+    { id: 'android', ar: 'الأداء والذكاء', en: 'System & Smart' },
   ];
 
   return (
@@ -271,6 +289,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         ))}
       </div>
+
+      {/* ==================== FULL CUSTOM COLOR STUDIO ==================== */}
+      {activeTab === 'colors' && (
+        <section className="glass-panel rounded-2xl p-5 sm:p-6">
+          <ColorThemeStudio
+            lang={lang}
+            theme={config.customColors || DEFAULT_CUSTOM_THEME}
+            savedThemes={savedColorThemes}
+            onChangeTheme={(next) => {
+              if (onChangeCustomColors) {
+                onChangeCustomColors(next);
+              } else {
+                onUpdateConfig((p) => ({
+                  ...p,
+                  accentColor: next.selectedBg,
+                  customColors: next,
+                  updatedAt: new Date().toISOString(),
+                }));
+              }
+            }}
+            onSaveNamedTheme={(name, theme) => onSaveNamedColorTheme?.(name, theme)}
+            onDeleteSavedTheme={(id) => onDeleteSavedColorTheme?.(id)}
+            onResetDefaultColors={() => {
+              if (onResetDefaultColors) {
+                onResetDefaultColors();
+              } else {
+                onUpdateConfig((p) => ({
+                  ...p,
+                  customColors: { ...DEFAULT_CUSTOM_THEME },
+                  updatedAt: new Date().toISOString(),
+                }));
+              }
+            }}
+          />
+        </section>
+      )}
 
       {/* ==================== DISPLAY & LANGUAGE ==================== */}
       {activeTab === 'display' && (
@@ -1151,6 +1205,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {lang === 'ar' ? 'تعيين DRIVE OS كواجهة رئيسية في Android' : 'Set as Default Launcher'}
               </button>
             )}
+          </section>
+
+          <section className="glass-panel rounded-2xl p-6 space-y-4">
+            <h2 className="text-lg font-bold" style={{ color: 'var(--drive-text)' }}>
+              {lang === 'ar' ? 'الإضافات الذكية وأداء الشاشة' : 'Smart Additions & Performance'}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              {(
+                [
+                  ['autoNightMode', lang === 'ar' ? 'الوضع الليلي الذكي التلقائي حسب الوقت' : 'Smart Auto Night Mode'],
+                  ['rememberLastView', lang === 'ar' ? 'استعادة آخر صفحة عند فتح التطبيق' : 'Restore Last Visited Page'],
+                  ['hideUnsupportedFeatures', lang === 'ar' ? 'إخفاء أزرار الميزات غير المدعومة على الجهاز' : 'Hide Unsupported Hardware Controls'],
+                ] as const
+              ).map(([key, label]) => {
+                const sp = config.smartPrefs || DEFAULT_SMART_PREFS;
+                return (
+                  <label key={key} className="flex items-center justify-between py-3 px-4 rounded-xl bg-white/[0.04] cursor-pointer">
+                    <span style={{ color: 'var(--drive-text)' }}>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={sp[key]}
+                      onChange={(e) =>
+                        onUpdateConfig((p) => ({
+                          ...p,
+                          smartPrefs: {
+                            ...DEFAULT_SMART_PREFS,
+                            ...(p.smartPrefs || {}),
+                            [key]: e.target.checked,
+                          },
+                          updatedAt: new Date().toISOString(),
+                        }))
+                      }
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+                );
+              })}
+
+              <div className="flex items-center justify-between py-2.5 px-4 rounded-xl bg-white/[0.04]">
+                <span style={{ color: 'var(--drive-text)' }}>
+                  {lang === 'ar' ? 'مستوى أداء الشاشة' : 'Performance Mode'}
+                </span>
+                <select
+                  value={config.smartPrefs?.performanceMode || 'auto'}
+                  onChange={(e) =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      smartPrefs: {
+                        ...DEFAULT_SMART_PREFS,
+                        ...(p.smartPrefs || {}),
+                        performanceMode: e.target.value as PerformanceTier,
+                      },
+                      updatedAt: new Date().toISOString(),
+                    }))
+                  }
+                  className="rounded-lg bg-[#0D1016] border border-white/15 px-2.5 py-1 text-white"
+                >
+                  <option value="auto">{lang === 'ar' ? 'تلقائي حسب الجهاز' : 'Auto'}</option>
+                  <option value="high">{lang === 'ar' ? 'فائق (شاشات قوية)' : 'High'}</option>
+                  <option value="balanced">{lang === 'ar' ? 'متوازن' : 'Balanced'}</option>
+                  <option value="lite">{lang === 'ar' ? 'خفيف (شاشات ضعيفة)' : 'Lite'}</option>
+                </select>
+              </div>
+            </div>
           </section>
 
           <section className="glass-panel rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4 border-rose-500/20">

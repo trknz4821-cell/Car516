@@ -53,6 +53,11 @@ import {
 } from '../../utils/prayerTimes';
 import { formatHourLabel, isWeatherStale } from '../../utils/weatherLogic';
 import {
+  createActionGuard,
+  formatLastUpdatedTime,
+  isWeakGpsAccuracy,
+} from '../../utils/smartPrefs';
+import {
   AdhkarTimeType,
   EVENING_ADHKAR,
   MORNING_ADHKAR,
@@ -166,6 +171,8 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   const [editingApps, setEditingApps] = useState(false);
   const [showSplash, setShowSplash] = useState(fullscreenMode && config.splashEnabled);
   const [nativeInstalledApps, setNativeInstalledApps] = useState<NativeAppEntry[]>([]);
+  const gpsClickGuardRef = React.useRef(createActionGuard(650));
+  const weatherClickGuardRef = React.useRef(createActionGuard(800));
 
   // Morning & Evening Adhkar persistent progress (localStorage + Android SharedPreferences)
   const [timedProgress, setTimedProgress] = useState<AdhkarProgressMap>(() =>
@@ -416,6 +423,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
   };
 
   const handleGpsButtonClick = () => {
+    if (!gpsClickGuardRef.current.canRun()) return;
     const bridge = getNative();
     if ((gpsStatus === 'disabled' || gpsStatus === 'denied') && gpsState?.openSystemSettings) {
       gpsState.openSystemSettings();
@@ -554,8 +562,16 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         ? 'PM'
         : 'AM'
     : '';
-  const hijriStr = formatHijriDate(now, lang);
-  const gregStr = formatGregorianDate(now, lang);
+  const dayCacheKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${lang}`;
+  const { hijriStr, gregStr } = useMemo(
+    () => ({
+      hijriStr: formatHijriDate(now, lang),
+      gregStr: formatGregorianDate(now, lang),
+    }),
+    // Only recompute expensive Intl calendar strings once per calendar day or language switch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dayCacheKey],
+  );
 
   const visibleApps = config.apps.filter((a) => a.visible);
   const filteredApps = appsTab === 'favorites' ? visibleApps.filter((a) => a.favorite) : visibleApps;
@@ -590,30 +606,36 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
 
   return (
     <div
-      className={`relative cockpit-shell text-[#F1F3F6] select-none overflow-x-hidden ${scaleClass} ${
+      className={`relative cockpit-shell select-none overflow-x-hidden ${scaleClass} ${
         fullscreenMode
           ? 'min-h-screen lg:h-screen w-full lg:overflow-hidden flex flex-col'
-          : 'rounded-[28px] border border-white/10 overflow-hidden shadow-2xl flex flex-col'
-      } ${isTvMode ? 'tv-mode' : ''} ${config.nightMode ? '' : 'brightness-110'}`}
+          : 'rounded-[28px] border overflow-hidden shadow-2xl flex flex-col'
+      } ${isTvMode ? 'tv-mode' : ''} ${config.nightMode ? '' : 'brightness-105'}`}
+      style={{
+        backgroundColor: 'var(--drive-bg)',
+        color: 'var(--drive-text)',
+        borderColor: 'var(--drive-divider)',
+      }}
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
     >
-      {/* Luxury Ambient Dark Carbon Lighting */}
+      {/* Ambient Lighting driven cleanly by live custom theme variables */}
       {config.wallpaperUrl && (
         <div
-          className="absolute inset-0 bg-cover bg-center opacity-15 pointer-events-none"
+          className="absolute inset-0 bg-cover bg-center opacity-12 pointer-events-none"
           style={{ backgroundImage: `url(${config.wallpaperUrl})` }}
         />
       )}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
-          background: `radial-gradient(ellipse 72% 62% at 50% 25%, ${config.accentColor}1C 0%, rgba(5,6,10,0.92) 60%, #020305 100%)`,
+          background:
+            'radial-gradient(ellipse 72% 62% at 50% 25%, var(--drive-accent-soft) 0%, transparent 62%)',
         }}
       />
       <div
         className="absolute top-0 inset-x-0 h-[1px] pointer-events-none opacity-80"
         style={{
-          background: `linear-gradient(90deg, transparent 0%, ${config.accentColor} 50%, transparent 100%)`,
+          background: 'linear-gradient(90deg, transparent 0%, var(--drive-selected-bg) 50%, transparent 100%)',
         }}
       />
 
@@ -712,19 +734,24 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 }}
               />
               <span
-                className="text-base md:text-lg font-bold tracking-[0.2em] text-white"
-                style={{ fontFamily: 'Outfit, sans-serif' }}
+                className="text-base md:text-lg font-bold tracking-[0.2em]"
+                style={{ fontFamily: 'Outfit, sans-serif', color: 'var(--drive-text)' }}
               >
                 DRIVE OS
               </span>
             </div>
 
-            <span className="hidden sm:inline-block h-4 w-[1px] bg-white/15" />
+            <span className="hidden sm:inline-block h-4 w-[1px]" style={{ backgroundColor: 'var(--drive-divider)' }} />
 
             <button
               type="button"
               onClick={handleGpsButtonClick}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11.5px] font-medium text-zinc-100 transition-colors"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--drive-btn-bg)',
+                borderColor: 'var(--drive-btn-border)',
+                color: 'var(--drive-btn-text)',
+              }}
               dir={lang === 'ar' ? 'rtl' : 'ltr'}
             >
               <span
@@ -734,9 +761,9 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               <span>{gpsShortBadge.text}</span>
             </button>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 text-[11.5px] text-zinc-200">
+            <span className="hidden md:inline-flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--drive-text)' }}>
               {isOnline ? (
-                <Wifi size={14} className="text-emerald-400" />
+                <Wifi size={14} style={{ color: 'var(--drive-indicator)' }} />
               ) : (
                 <WifiOff size={14} className="text-amber-400" />
               )}
@@ -751,16 +778,34 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               </span>
             </span>
 
+            {weather && (
+              <span
+                className="hidden xl:inline-flex items-center gap-1 text-[11px] font-medium"
+                style={{ color: isWeatherDataStale ? '#FBBF24' : 'var(--drive-text-secondary)' }}
+                title={
+                  lang === 'ar'
+                    ? `آخر تحديث للطقس: ${formatLastUpdatedTime(weather.fetchedAt, lang)}`
+                    : `Weather updated: ${formatLastUpdatedTime(weather.fetchedAt, lang)}`
+                }
+              >
+                <span className="font-display-num" dir="ltr">{Math.round(weather.temperatureC)}°</span>
+                <span>{isWeatherDataStale ? (lang === 'ar' ? 'محفوظ' : 'Cached') : (lang === 'ar' ? 'طقس حي' : 'Live')}</span>
+              </span>
+            )}
+
             {batteryLevel !== null && (
-              <span className="hidden xl:inline-flex items-center gap-1 font-display-num text-[11.5px] text-zinc-300">
-                <Battery size={14} className="text-zinc-400" />
+              <span
+                className="hidden xl:inline-flex items-center gap-1 font-display-num text-[11.5px]"
+                style={{ color: 'var(--drive-text-secondary)' }}
+              >
+                <Battery size={14} />
                 {batteryLevel}%
               </span>
             )}
           </div>
 
           {/* Center quiet label — Clock & Date live cleanly in the supporting tile below */}
-          <div className="hidden lg:flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+          <div className="hidden lg:flex items-center gap-2 text-[11.5px] font-medium" style={{ color: 'var(--drive-text-secondary)' }}>
             <span>{lang === 'ar' ? 'شاشة القيادة' : 'COCKPIT'}</span>
           </div>
 
@@ -774,7 +819,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   onClick={() => onNavigateView('videos')}
                   title={lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
                   aria-label={lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
-                  className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 transition-colors"
+                  className="p-2 rounded-xl drive-btn"
                 >
                   <Film size={16} />
                 </button>
@@ -784,7 +829,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   onClick={() => onNavigateView('pair')}
                   title={lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
                   aria-label={lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
-                  className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 transition-colors"
+                  className="p-2 rounded-xl drive-btn"
                 >
                   <QrCode size={16} />
                 </button>
@@ -822,8 +867,8 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 aria-label={lang === 'ar' ? 'الكاميرا الخلفية المستمرة' : 'Always On Rear Camera'}
                 className={`p-2 rounded-xl transition-colors ${
                   (config.rearCamera?.displayMode ?? 'hidden') !== 'hidden'
-                    ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
-                    : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+                    ? 'drive-btn-selected'
+                    : 'drive-btn'
                 }`}
               >
                 <Camera size={16} />
@@ -836,31 +881,41 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 title={lang === 'ar' ? 'وضع ريموت TV' : 'TV Remote Mode'}
                 aria-label={lang === 'ar' ? 'وضع ريموت TV' : 'TV Remote Mode'}
                 className={`p-2 rounded-xl transition-colors ${
-                  isTvMode
-                    ? 'bg-blue-500/25 text-blue-200 border border-blue-400/40'
-                    : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+                  isTvMode ? 'drive-btn-selected' : 'drive-btn'
                 }`}
               >
                 <Tv size={16} />
               </button>
             )}
             {onOpenSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title={lang === 'ar' ? 'الإعدادات' : 'Settings'}
-                aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'}
-                className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-100 transition-colors"
-              >
-                <SlidersHorizontal size={16} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="cockpit-colors-btn"
+                  onClick={() => onNavigateView ? onNavigateView('designer') : onOpenSettings()}
+                  title={lang === 'ar' ? 'تخصيص الألوان' : 'Customize Colors'}
+                  aria-label={lang === 'ar' ? 'تخصيص الألوان' : 'Customize Colors'}
+                  className="p-2 rounded-xl drive-btn"
+                >
+                  <Palette size={16} style={{ color: 'var(--drive-icon)' }} />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title={lang === 'ar' ? 'الإعدادات' : 'Settings'}
+                  aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'}
+                  className="p-2 rounded-xl drive-btn"
+                >
+                  <SlidersHorizontal size={16} />
+                </button>
+              </>
             )}
             {fullscreenMode && onExitFullscreen && (
               <button
                 type="button"
                 onClick={onExitFullscreen}
                 title={lang === 'ar' ? 'العودة للموقع' : 'Portal'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-zinc-200 transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium drive-btn"
               >
                 <Minimize2 size={14} />
                 <span className="hidden md:inline">{lang === 'ar' ? 'الموقع' : 'Portal'}</span>
@@ -871,7 +926,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 type="button"
                 onClick={() => onNavigateView('cockpit')}
                 title={lang === 'ar' ? 'ملء الشاشة' : 'Fullscreen'}
-                className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 transition-colors"
+                className="p-2 rounded-xl drive-btn"
               >
                 <Maximize2 size={14} />
               </button>
@@ -889,9 +944,10 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         {/* #1 HERO ELEMENT: PRIMARY AUTOMOTIVE SPEEDOMETER (5/12) */}
         {(() => {
           const hasRealSpeed = speedKmh !== null && Number.isFinite(speedKmh);
+          const isWeakGps = Boolean(gpsState?.weakSignal || isWeakGpsAccuracy(gpsAccuracyM));
+          const isSpeedSuppressed = Boolean(gpsState?.speedSuppressed);
           const safeSpeed = hasRealSpeed ? Math.max(0, Math.min(260, speedKmh!)) : 0;
           const arcRatio = hasRealSpeed ? Math.min(1, safeSpeed / 220) : 0;
-          // Semi-circular precision gauge arc (length ~276)
           const arcTotal = 276;
           const arcOffset = arcTotal - arcTotal * arcRatio;
 
@@ -900,10 +956,11 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               type="button"
               data-testid="hero-speedometer"
               onClick={handleGpsButtonClick}
-              className="lg:col-span-5 cockpit-pod rounded-3xl px-5 py-2.5 relative overflow-hidden flex flex-col items-center justify-center text-center border border-white/[0.09] hover:border-blue-400/40 transition-all group cursor-pointer min-h-[146px]"
+              className="lg:col-span-5 cockpit-pod rounded-3xl px-5 py-2.5 relative overflow-hidden flex flex-col items-center justify-center text-center border transition-all group cursor-pointer min-h-[146px]"
               style={{
+                borderColor: isWeakGps ? 'rgba(245,158,11,0.55)' : 'var(--drive-border)',
                 background:
-                  'radial-gradient(ellipse 80% 90% at 50% 60%, rgba(59,130,246,0.14) 0%, rgba(10,12,18,0.96) 72%)',
+                  'radial-gradient(ellipse 80% 90% at 50% 60%, var(--drive-accent-soft) 0%, var(--drive-card-bottom) 74%)',
               }}
               title={
                 lang === 'ar'
@@ -912,78 +969,78 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               }
             >
               <div className="relative flex flex-col items-center justify-center w-full max-w-[290px]">
-                {/* Precision radial arc gauge */}
                 <svg
                   viewBox="0 0 240 124"
                   className="w-full max-w-[238px] h-auto overflow-visible"
                   aria-hidden="true"
                 >
-                  <defs>
-                    <linearGradient id="driveSpeedArc" x1="0%" y1="100%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="#93C5FD" />
-                      <stop offset="55%" stopColor={config.accentColor} />
-                      <stop offset="100%" stopColor="#60A5FA" />
-                    </linearGradient>
-                  </defs>
-                  {/* Base track */}
                   <path
                     d="M 32 110 A 88 88 0 1 1 208 110"
                     fill="none"
-                    stroke="rgba(255,255,255,0.09)"
+                    stroke="var(--drive-divider)"
                     strokeWidth="8.5"
                     strokeLinecap="round"
                   />
-                  {/* Subtle active speed progress arc */}
-                  <path
-                    d="M 32 110 A 88 88 0 1 1 208 110"
-                    fill="none"
-                    stroke="url(#driveSpeedArc)"
-                    strokeWidth="8.5"
-                    strokeLinecap="round"
-                    strokeDasharray={arcTotal}
-                    strokeDashoffset={arcOffset}
-                    style={{
-                      transition: 'stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1)',
-                      filter: hasRealSpeed ? `drop-shadow(0 0 8px ${config.accentColor}AA)` : 'none',
-                    }}
-                  />
+                  {hasRealSpeed && arcRatio > 0.005 && (
+                    <path
+                      d="M 32 110 A 88 88 0 1 1 208 110"
+                      fill="none"
+                      stroke="var(--drive-speed)"
+                      strokeWidth="8.5"
+                      strokeLinecap="round"
+                      strokeDasharray={arcTotal}
+                      strokeDashoffset={arcOffset}
+                      style={{
+                        transition: 'stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1)',
+                        filter: 'drop-shadow(0 0 8px var(--drive-speed-glow))',
+                      }}
+                    />
+                  )}
                 </svg>
 
-                {/* Primary Hero Numeric Speed Readout */}
                 <div className="absolute inset-x-0 bottom-1.5 flex flex-col items-center justify-end pointer-events-none">
                   <div
-                    className={`font-display-num leading-none tracking-tight text-white tabular-nums ${
+                    className={`font-display-num leading-none tracking-tight tabular-nums ${
                       hasRealSpeed
                         ? 'text-6xl sm:text-7xl lg:text-[78px] font-extrabold'
-                        : 'text-6xl font-light text-zinc-200/85'
+                        : 'text-6xl font-light opacity-85'
                     }`}
                     dir="ltr"
                     style={{
-                      textShadow: hasRealSpeed
-                        ? `0 0 32px ${config.accentColor}66`
-                        : '0 2px 18px rgba(0,0,0,0.45)',
+                      color: hasRealSpeed ? 'var(--drive-speed)' : 'var(--drive-number)',
+                      textShadow: hasRealSpeed ? '0 0 28px var(--drive-speed-glow)' : 'none',
                     }}
                   >
                     {hasRealSpeed ? Math.round(safeSpeed) : '—'}
                   </div>
-                  <div className="text-xs font-bold tracking-[0.18em] text-[#C9D1DC] mt-1">
+                  <div
+                    className="text-xs font-bold tracking-[0.18em] mt-1"
+                    style={{ color: 'var(--drive-text-secondary)' }}
+                  >
                     {lang === 'ar' ? 'كم/س' : 'KM/H'}
                   </div>
                 </div>
               </div>
 
-              {/* Honest real GPS signal status underneath */}
               <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-semibold">
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: gpsShortBadge.color }}
+                  style={{ backgroundColor: isWeakGps ? '#F59E0B' : gpsShortBadge.color }}
                 />
-                <span style={{ color: hasRealSpeed ? '#C9D1DC' : gpsShortBadge.color }}>
-                  {hasRealSpeed
-                    ? gpsShortBadge.text
-                    : lang === 'ar'
-                      ? 'GPS غير متوفر — اضغط للتفعيل'
-                      : 'GPS unavailable — tap to enable'}
+                <span style={{ color: isWeakGps ? '#F59E0B' : hasRealSpeed ? 'var(--drive-text-secondary)' : gpsShortBadge.color }}>
+                  {isSpeedSuppressed
+                    ? lang === 'ar'
+                      ? 'إشارة GPS ضعيفة — السرعة مخفية لضمان الدقة'
+                      : 'Weak GPS — speed hidden for accuracy'
+                    : isWeakGps
+                      ? lang === 'ar'
+                        ? `إشارة GPS ضعيفة (${gpsShortBadge.text})`
+                        : `Weak GPS (${gpsShortBadge.text})`
+                      : hasRealSpeed
+                        ? gpsShortBadge.text
+                        : lang === 'ar'
+                          ? 'GPS غير متوفر — اضغط للتفعيل'
+                          : 'GPS unavailable — tap to enable'}
                 </span>
               </div>
             </button>
@@ -993,29 +1050,41 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
         {/* #2 SECONDARY HERO: NEXT PRAYER & COMPACT PRAYER STRIP (4/12) */}
         <div
           data-testid="secondary-prayer-card"
-          className="lg:col-span-4 cockpit-pod rounded-3xl px-4 py-3 flex flex-col justify-between gap-2 border border-white/[0.07]"
+          className="lg:col-span-4 cockpit-pod rounded-3xl px-4 py-3 flex flex-col justify-between gap-2 border"
+          style={{ borderColor: 'var(--drive-border)' }}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-zinc-400">
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold"
+                style={{ color: 'var(--drive-text-secondary)' }}
+              >
                 <span>{lang === 'ar' ? 'الصلاة القادمة' : 'Next Prayer'}</span>
                 <button
                   type="button"
                   onClick={() => onUpdateConfig && setCityModalOpen(true)}
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-zinc-200 transition-colors ${
-                    onUpdateConfig ? 'hover:bg-white/[0.14] cursor-pointer' : 'cursor-default'
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border transition-opacity ${
+                    onUpdateConfig ? 'hover:opacity-90 cursor-pointer' : 'cursor-default'
                   }`}
+                  style={{
+                    backgroundColor: 'var(--drive-btn-bg)',
+                    borderColor: 'var(--drive-btn-border)',
+                    color: 'var(--drive-btn-text)',
+                  }}
                   title={lang === 'ar' ? 'اضغط لتغيير المدينة' : 'Tap to change city'}
                 >
-                  <MapPin size={10} style={{ color: config.accentColor }} />
+                  <MapPin size={10} style={{ color: 'var(--drive-icon)' }} />
                   <span className="truncate max-w-[110px]">{config.prayer.manualCityName}</span>
                 </button>
               </div>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-extrabold text-white leading-none">
+                <span className="text-3xl font-extrabold leading-none" style={{ color: 'var(--drive-text)' }}>
                   {lang === 'ar' ? nextPrayer.prayer.labelAr : nextPrayer.prayer.labelEn}
                 </span>
-                <span className="font-display-num text-sm font-bold text-[#C9D1DC] whitespace-nowrap">
+                <span
+                  className="font-display-num text-sm font-bold whitespace-nowrap"
+                  style={{ color: 'var(--drive-number)' }}
+                >
                   {is12h
                     ? lang === 'ar'
                       ? nextPrayer.prayer.formatted12Ar
@@ -1026,15 +1095,15 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
             </div>
 
             <div className="text-end shrink-0">
-              <div className="text-[10.5px] font-medium text-zinc-400">
+              <div className="text-[10.5px] font-medium" style={{ color: 'var(--drive-text-secondary)' }}>
                 {lang === 'ar' ? 'المتبقي' : 'Left'}
               </div>
               <div
                 className="font-display-num text-2xl md:text-3xl font-extrabold leading-none tracking-tight mt-0.5 tabular-nums"
                 dir="ltr"
                 style={{
-                  color: config.accentColor,
-                  textShadow: `0 0 20px ${config.accentColor}55`,
+                  color: 'var(--drive-selected-bg)',
+                  textShadow: '0 0 20px var(--drive-accent-glow)',
                 }}
               >
                 {nextPrayer.countdown}
@@ -1053,24 +1122,28 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               return (
                 <div
                   key={p.key}
-                  className={`rounded-xl py-1.5 px-1 text-center transition-all border ${
-                    isNext
-                      ? 'text-white'
-                      : 'bg-white/[0.03] border-white/[0.05] text-zinc-300'
-                  }`}
+                  className="rounded-xl py-1.5 px-1 text-center transition-all border"
                   style={
                     isNext
                       ? {
-                          backgroundColor: `${config.accentColor}26`,
-                          borderColor: `${config.accentColor}99`,
+                          backgroundColor: 'var(--drive-selected-soft)',
+                          borderColor: 'var(--drive-selected-bg)',
+                          color: 'var(--drive-text)',
                         }
-                      : undefined
+                      : {
+                          backgroundColor: 'var(--drive-bg-subtle)',
+                          borderColor: 'var(--drive-divider)',
+                          color: 'var(--drive-text-secondary)',
+                        }
                   }
                 >
                   <div className="text-[10px] font-bold opacity-90 leading-tight truncate">
                     {lang === 'ar' ? p.labelAr : p.labelEn}
                   </div>
-                  <div className="font-display-num text-[11px] font-bold mt-0.5 whitespace-nowrap">
+                  <div
+                    className="font-display-num text-[11px] font-bold mt-0.5 whitespace-nowrap"
+                    style={{ color: isNext ? 'var(--drive-text)' : 'var(--drive-number)' }}
+                  >
                     {formattedTime}
                   </div>
                 </div>
@@ -1079,7 +1152,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           </div>
 
           {!usingLivePrayers && (
-            <div className="text-[10px] text-amber-300/85 text-center">
+            <div className="text-[10px] text-amber-500 font-medium text-center">
               {lang === 'ar' ? 'حساب فلكي محلي (بدون إنترنت)' : 'Offline astronomical calculation'}
             </div>
           )}
@@ -1091,26 +1164,24 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           <button
             type="button"
             onClick={() => setWeatherModalOpen(true)}
-            className={`relative overflow-hidden flex-1 cockpit-pod rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors text-start border ${
+            className={`relative overflow-hidden flex-1 cockpit-pod rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-opacity hover:opacity-95 text-start border ${
               weather?.weatherAlert?.level === 'warning'
-                ? 'border-rose-400/50 hover:bg-rose-500/15'
+                ? 'border-rose-400/60'
                 : isWeatherNowRaining
-                  ? 'border-sky-400/45 hover:bg-sky-500/15'
-                  : 'border-white/[0.06] hover:bg-white/[0.07]'
+                  ? 'border-sky-400/60'
+                  : ''
             }`}
-            style={
-              isWeatherNowRaining
-                ? {
-                    background:
-                      'linear-gradient(135deg, rgba(14,165,233,0.18) 0%, rgba(10,16,28,0.92) 78%)',
-                  }
+            style={{
+              borderColor:
+                weather?.weatherAlert?.level === 'warning' || isWeatherNowRaining
+                  ? undefined
+                  : 'var(--drive-border)',
+              background: isWeatherNowRaining
+                ? 'linear-gradient(135deg, rgba(14,165,233,0.18) 0%, var(--drive-card-bottom) 78%)'
                 : weather?.rainState === 'expected'
-                  ? {
-                      background:
-                        'linear-gradient(135deg, rgba(99,102,241,0.14) 0%, rgba(10,14,24,0.92) 78%)',
-                    }
-                  : undefined
-            }
+                  ? 'linear-gradient(135deg, rgba(99,102,241,0.14) 0%, var(--drive-card-bottom) 78%)'
+                  : undefined,
+            }}
           >
             {isWeatherNowRaining && (
               <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -1130,17 +1201,21 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
 
             <div className="relative z-10 min-w-0 flex-1">
               <div className="flex items-baseline gap-1.5">
-                <span className="font-display-num text-2xl font-extrabold text-white leading-none" dir="ltr">
+                <span
+                  className="font-display-num text-2xl font-extrabold leading-none"
+                  style={{ color: 'var(--drive-number)' }}
+                  dir="ltr"
+                >
                   {weather ? `${Math.round(weather.temperatureC)}°` : '—'}
                 </span>
-                <span className="text-xs font-bold text-zinc-200 truncate">
+                <span className="text-xs font-bold truncate" style={{ color: 'var(--drive-text)' }}>
                   {config.prayer.manualCityName}
                 </span>
                 {weather?.weatherAlert && (
                   <AlertTriangle
                     size={12}
                     className={`shrink-0 ${
-                      weather.weatherAlert.level === 'warning' ? 'text-rose-400' : 'text-amber-300'
+                      weather.weatherAlert.level === 'warning' ? 'text-rose-500' : 'text-amber-500'
                     }`}
                   />
                 )}
@@ -1148,12 +1223,15 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
 
               <div className="text-[11px] mt-0.5 truncate flex items-center gap-1">
                 {weatherLoading ? (
-                  <span className="text-zinc-400">
+                  <span style={{ color: 'var(--drive-text-secondary)' }}>
                     {lang === 'ar' ? 'تحديث الطقس...' : 'Updating...'}
                   </span>
                 ) : weather ? (
                   <>
-                    <span className={isWeatherNowRaining ? 'text-sky-200 font-bold' : 'text-zinc-300'}>
+                    <span
+                      className={isWeatherNowRaining ? 'font-bold text-sky-500' : ''}
+                      style={isWeatherNowRaining ? undefined : { color: 'var(--drive-text-secondary)' }}
+                    >
                       {isWeatherNowRaining
                         ? lang === 'ar'
                           ? 'أمطار الآن'
@@ -1163,7 +1241,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                           : weather.conditionEn}
                     </span>
                     {!isWeatherNowRaining && weather.rainState === 'expected' && (
-                      <span className="text-indigo-300 font-semibold">
+                      <span className="text-indigo-400 font-semibold">
                         ·{' '}
                         {lang === 'ar'
                           ? `مطر ${formatHourLabel(weather.expectedRainTimeIso || '')}`
@@ -1171,13 +1249,15 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                       </span>
                     )}
                     {isWeatherDataStale && (
-                      <span className="text-amber-300 font-medium">
-                        {lang === 'ar' ? '(محفوظ)' : '(stale)'}
+                      <span className="text-amber-500 font-medium whitespace-nowrap">
+                        {lang === 'ar'
+                          ? `(محفوظ · ${formatLastUpdatedTime(weather.fetchedAt, lang)})`
+                          : `(cached · ${formatLastUpdatedTime(weather.fetchedAt, lang)})`}
                       </span>
                     )}
                   </>
                 ) : (
-                  <span className="text-zinc-500">
+                  <span style={{ color: 'var(--drive-text-secondary)' }}>
                     {weatherError
                       ? lang === 'ar'
                         ? 'تعذر التحديث'
@@ -1201,30 +1281,50 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               ) : (
                 <WeatherIcon conditionCode={2} isDay size={22} accentColor={config.accentColor} />
               )}
-              <RefreshCw size={10} className={`text-zinc-500 ${weatherLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                size={10}
+                className={weatherLoading ? 'animate-spin' : ''}
+                style={{ color: 'var(--drive-text-secondary)' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!weatherClickGuardRef.current.canRun()) return;
+                  onRefreshWeather();
+                }}
+              />
             </div>
           </button>
 
           {/* Compact Clock & Date Tile */}
-          <div className="flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex flex-col justify-center gap-0.5 border border-white/[0.06]">
-            <div className="flex items-baseline gap-1 font-display-num text-xl md:text-2xl font-bold text-white leading-none" dir="ltr">
+          <div
+            className="flex-1 cockpit-pod rounded-2xl px-3.5 py-2 flex flex-col justify-center gap-0.5 border"
+            style={{ borderColor: 'var(--drive-border)' }}
+          >
+            <div
+              className="flex items-baseline gap-1 font-display-num text-xl md:text-2xl font-bold leading-none"
+              style={{ color: 'var(--drive-clock)' }}
+              dir="ltr"
+            >
               <span>
                 {displayHour}
-                <span style={{ color: config.accentColor }}>:</span>
+                <span style={{ color: 'var(--drive-selected-bg)' }}>:</span>
                 {displayMin}
               </span>
-              <span className="text-[11px] text-zinc-400 font-medium">{displaySec}</span>
+              <span className="text-[11px] font-medium" style={{ color: 'var(--drive-text-secondary)' }}>
+                {displaySec}
+              </span>
               {amPmLabel && (
-                <span className="text-[11px] font-bold ms-0.5" style={{ color: config.accentColor }}>
+                <span className="text-[11px] font-bold ms-0.5" style={{ color: 'var(--drive-selected-bg)' }}>
                   {amPmLabel}
                 </span>
               )}
             </div>
-            <div className="text-[10.5px] text-zinc-300 truncate">
+            <div className="text-[10.5px] truncate" style={{ color: 'var(--drive-text)' }}>
               {config.widgets.hijriDate ? hijriStr : gregStr}
             </div>
             {config.widgets.hijriDate && config.widgets.date && (
-              <div className="text-[10px] text-zinc-500 truncate">{gregStr}</div>
+              <div className="text-[10px] truncate" style={{ color: 'var(--drive-text-secondary)' }}>
+                {gregStr}
+              </div>
             )}
           </div>
         </div>
@@ -1242,23 +1342,25 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
           aria-label={lang === 'ar' ? 'شبكة التطبيقات' : 'Apps grid'}
           className="lg:col-span-7 cockpit-pod rounded-3xl p-3.5 flex flex-col gap-2.5 min-h-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.08] shrink-0">
-            <div className="flex items-center gap-1 bg-white/[0.05] p-1 rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b shrink-0" style={{ borderColor: 'var(--drive-divider)' }}>
+            <div className="flex items-center gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--drive-bg-subtle)', borderColor: 'var(--drive-divider)' }}>
               <button
                 type="button"
                 onClick={() => setAppsTab('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  appsTab === 'all' ? 'bg-white/18 text-white' : 'text-zinc-400 hover:text-white'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-opacity ${
+                  appsTab === 'all' ? 'drive-btn-selected' : 'hover:opacity-100 opacity-80'
                 }`}
+                style={appsTab === 'all' ? { color: '#FFFFFF' } : { color: 'var(--drive-text-secondary)' }}
               >
                 {lang === 'ar' ? 'التطبيقات' : 'Apps'}
               </button>
               <button
                 type="button"
                 onClick={() => setAppsTab('favorites')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 ${
-                  appsTab === 'favorites' ? 'bg-white/18 text-white' : 'text-zinc-400 hover:text-white'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-opacity inline-flex items-center gap-1 ${
+                  appsTab === 'favorites' ? 'drive-btn-selected' : 'hover:opacity-100 opacity-80'
                 }`}
+                style={appsTab === 'favorites' ? { color: '#FFFFFF' } : { color: 'var(--drive-text-secondary)' }}
               >
                 <Star size={12} className={appsTab === 'favorites' ? 'fill-amber-400 text-amber-400' : ''} />
                 <span>{lang === 'ar' ? 'المفضلة' : 'Fav'}</span>
@@ -1267,9 +1369,10 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setAppsTab('device')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                    appsTab === 'device' ? 'bg-white/18 text-white' : 'text-zinc-400 hover:text-white'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-opacity ${
+                    appsTab === 'device' ? 'drive-btn-selected' : 'hover:opacity-100 opacity-80'
                   }`}
+                  style={appsTab === 'device' ? { color: '#FFFFFF' } : { color: 'var(--drive-text-secondary)' }}
                 >
                   {lang === 'ar'
                     ? `المثبتة (${nativeInstalledApps.length})`
@@ -1285,27 +1388,27 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                     type="button"
                     onClick={() => onNavigateView('themes')}
                     title={lang === 'ar' ? 'الثيمات' : 'Themes'}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-zinc-200"
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium drive-btn"
                   >
-                    <Palette size={13} />
+                    <Palette size={13} style={{ color: 'var(--drive-icon)' }} />
                     <span>{lang === 'ar' ? 'الثيمات' : 'Themes'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigateView('cars')}
                     title={lang === 'ar' ? 'قاعدة السيارات' : 'Cars'}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-zinc-200"
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium drive-btn"
                   >
-                    <CarFront size={13} />
+                    <CarFront size={13} style={{ color: 'var(--drive-icon)' }} />
                     <span>{lang === 'ar' ? 'السيارات' : 'Cars'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigateView('designer')}
                     title={lang === 'ar' ? 'المصمم' : 'Designer'}
-                    className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-zinc-200"
+                    className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium drive-btn"
                   >
-                    <Wrench size={13} />
+                    <Wrench size={13} style={{ color: 'var(--drive-icon)' }} />
                     <span>{lang === 'ar' ? 'المصمم' : 'Designer'}</span>
                   </button>
                 </>
@@ -1315,9 +1418,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   type="button"
                   onClick={() => setEditingApps((v) => !v)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-                    editingApps
-                      ? 'bg-blue-500/25 text-blue-200 border border-blue-400/40'
-                      : 'bg-white/[0.07] text-zinc-100 hover:bg-white/[0.14]'
+                    editingApps ? 'drive-btn-selected' : 'drive-btn'
                   }`}
                 >
                   <Grid2x2 size={13} />
@@ -1337,7 +1438,11 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                     key={devApp.packageName}
                     type="button"
                     onClick={() => launchApp(undefined, devApp.packageName)}
-                    className="flex flex-col items-center justify-center gap-2 p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] transition-all min-h-[100px]"
+                    className="flex flex-col items-center justify-center gap-2 p-3 rounded-2xl border transition-opacity hover:opacity-90 min-h-[100px]"
+                    style={{
+                      backgroundColor: 'var(--drive-bg-subtle)',
+                      borderColor: 'var(--drive-divider)',
+                    }}
                   >
                     <AppIcon
                       iconKey="chrome"
@@ -1347,14 +1452,14 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                       iconDataUrl={devApp.iconDataUrl}
                       label={devApp.name}
                     />
-                    <span className="text-xs font-bold text-zinc-100 truncate max-w-full">
+                    <span className="text-xs font-bold truncate max-w-full" style={{ color: 'var(--drive-text)' }}>
                       {devApp.name}
                     </span>
                   </button>
                 ))}
               </div>
             ) : filteredApps.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-zinc-500 py-8">
+              <div className="h-full flex items-center justify-center text-sm py-8" style={{ color: 'var(--drive-text-secondary)' }}>
                 {lang === 'ar'
                   ? 'لا توجد تطبيقات ظاهرة هنا. يمكنك إظهارها من الإعدادات.'
                   : 'No apps visible here. Unhide apps in Settings.'}
@@ -1364,7 +1469,11 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 {filteredApps.map((appItem, idx) => (
                   <div
                     key={appItem.id}
-                    className="relative group rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-all flex items-center justify-center min-h-[76px] overflow-hidden"
+                    className="relative group rounded-2xl border transition-opacity hover:opacity-95 flex items-center justify-center min-h-[76px] overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--drive-bg-subtle)',
+                      borderColor: 'var(--drive-divider)',
+                    }}
                   >
                     <button
                       type="button"
@@ -1388,7 +1497,10 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                         iconDataUrl={appItem.iconDataUrl}
                         label={lang === 'ar' ? appItem.nameAr : appItem.name}
                       />
-                      <span className="text-[11.5px] md:text-xs font-bold text-white leading-tight truncate max-w-full">
+                      <span
+                        className="text-[11.5px] md:text-xs font-bold leading-tight truncate max-w-full"
+                        style={{ color: 'var(--drive-text)' }}
+                      >
                         {lang === 'ar' ? appItem.nameAr : appItem.name}
                       </span>
                     </button>
@@ -1486,23 +1598,29 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                    <span
+                      className="text-[11px] font-bold uppercase tracking-wider"
+                      style={{ color: 'var(--drive-text-secondary)' }}
+                    >
                       {lang === 'ar' ? 'راديو FM الأصلي · بدون إنترنت' : 'NATIVE OEM FM · OFFLINE'}
                     </span>
                   </div>
                   <div className="flex items-baseline gap-2.5 mt-0.5 min-w-0">
-                    <h2 className="text-base md:text-lg font-extrabold text-white truncate leading-tight">
+                    <h2
+                      className="text-base md:text-lg font-extrabold truncate leading-tight"
+                      style={{ color: 'var(--drive-text)' }}
+                    >
                       {fmDisplayTitle}
                     </h2>
                     <span
                       className="font-display-num text-base font-extrabold shrink-0"
                       dir="ltr"
-                      style={{ color: config.accentColor }}
+                      style={{ color: 'var(--drive-selected-bg)' }}
                     >
                       {fmDisplayFreq}
                     </span>
                   </div>
-                  <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                  <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--drive-text-secondary)' }}>
                     {fmHardwareState.rdsStationName
                       ? `RDS: ${fmHardwareState.rdsStationName}`
                       : detectedFmApps[0]
@@ -1521,9 +1639,9 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setRadioOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-xs font-bold text-white shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 drive-btn"
               >
-                <Radio size={13} style={{ color: config.accentColor }} />
+                <Radio size={13} style={{ color: 'var(--drive-icon)' }} />
                 <span>{lang === 'ar' ? 'التحكم' : 'Manage'}</span>
               </button>
             </div>
@@ -1538,16 +1656,24 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                       key={fav.id}
                       type="button"
                       onClick={() => handleSelectFmFavorite(fav)}
-                      className={`px-2.5 py-1.5 rounded-xl border text-start flex items-center gap-2 transition-colors min-w-0 ${
+                      className="px-2.5 py-1.5 rounded-xl border text-start flex items-center gap-2 transition-opacity hover:opacity-95 min-w-0"
+                      style={
                         isActive
-                          ? 'bg-white/[0.13] border-white/25 text-white'
-                          : 'bg-white/[0.035] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
-                      }`}
-                      style={isActive ? { borderColor: `${config.accentColor}99` } : undefined}
+                          ? {
+                              backgroundColor: 'var(--drive-selected-soft)',
+                              borderColor: 'var(--drive-selected-bg)',
+                              color: 'var(--drive-text)',
+                            }
+                          : {
+                              backgroundColor: 'var(--drive-bg-subtle)',
+                              borderColor: 'var(--drive-divider)',
+                              color: 'var(--drive-text-secondary)',
+                            }
+                      }
                     >
                       <Star size={11} className="fill-amber-400 text-amber-400 shrink-0" />
                       <span className="text-[11px] font-semibold truncate flex-1">{fav.name}</span>
-                      <span className="font-display-num text-[10.5px] text-zinc-400 shrink-0" dir="ltr">
+                      <span className="font-display-num text-[10.5px] shrink-0" style={{ color: 'var(--drive-number)' }} dir="ltr">
                         {fav.frequencyMhz.toFixed(1)}
                       </span>
                     </button>
@@ -1555,7 +1681,14 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                 })}
               </div>
             ) : (
-              <div className="rounded-xl bg-white/[0.025] border border-dashed border-white/10 px-3 py-2 text-[11px] text-zinc-400 flex items-center justify-between gap-2">
+              <div
+                className="rounded-xl border border-dashed px-3 py-2 text-[11px] flex items-center justify-between gap-2"
+                style={{
+                  backgroundColor: 'var(--drive-bg-subtle)',
+                  borderColor: 'var(--drive-divider)',
+                  color: 'var(--drive-text-secondary)',
+                }}
+              >
                 <span>
                   {lang === 'ar'
                     ? 'لا توجد ترددات FM محفوظة بعد (بدون ترددات وهمية).'
@@ -1565,7 +1698,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   type="button"
                   onClick={() => setRadioOpen(true)}
                   className="text-xs font-semibold shrink-0 hover:underline"
-                  style={{ color: config.accentColor }}
+                  style={{ color: 'var(--drive-selected-bg)' }}
                 >
                   {lang === 'ar' ? '+ إضافة تردد' : '+ Add'}
                 </button>
@@ -1573,13 +1706,13 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
             )}
 
             {/* Native FM Hardware Controls */}
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]" dir="ltr">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--drive-divider)' }} dir="ltr">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => handleSendFmCommand('prev')}
                   aria-label={lang === 'ar' ? 'المحطة السابقة' : 'Previous station'}
-                  className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-white"
+                  className="p-2 rounded-xl drive-btn"
                 >
                   <SkipBack size={15} />
                 </button>
@@ -1588,7 +1721,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   onClick={() => handleSendFmCommand('toggle')}
                   aria-label={lang === 'ar' ? 'تشغيل / إيقاف FM' : 'Play / Pause FM'}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white"
-                  style={{ backgroundColor: config.accentColor }}
+                  style={{ backgroundColor: 'var(--drive-selected-bg)' }}
                 >
                   {fmHardwareState.playing ? <Pause size={14} /> : <Play size={14} />}
                   <span>{fmHardwareState.playing ? (lang === 'ar' ? 'إيقاف' : 'Stop') : lang === 'ar' ? 'تشغيل' : 'Play'}</span>
@@ -1597,7 +1730,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   type="button"
                   onClick={() => handleSendFmCommand('next')}
                   aria-label={lang === 'ar' ? 'المحطة التالية' : 'Next station'}
-                  className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-white"
+                  className="p-2 rounded-xl drive-btn"
                 >
                   <SkipForward size={15} />
                 </button>
@@ -1606,7 +1739,7 @@ export const LiveCockpitScreen: React.FC<LiveCockpitScreenProps> = ({
                   onClick={() => handleSendFmCommand('scan')}
                   title={lang === 'ar' ? 'بحث تلقائي' : 'Seek'}
                   aria-label={lang === 'ar' ? 'بحث تلقائي' : 'Seek'}
-                  className="p-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200"
+                  className="p-2 rounded-xl drive-btn"
                 >
                   <Search size={14} />
                 </button>

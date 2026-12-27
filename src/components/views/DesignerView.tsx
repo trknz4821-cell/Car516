@@ -30,6 +30,13 @@ import {
   serializeDesignConfig,
 } from '../../utils/designSync';
 
+import { ColorThemeStudio } from '../settings/ColorThemeStudio';
+import {
+  CustomColorTheme,
+  DEFAULT_CUSTOM_THEME,
+  SavedCustomTheme,
+} from '../../utils/colorTheme';
+
 interface DesignerViewProps {
   config: DriveDesignConfig;
   adhkarLibrary: DhikrEntry[];
@@ -40,6 +47,11 @@ interface DesignerViewProps {
   onSaveNamedDesign: (name: string) => void;
   onImportConfig: (cfg: DriveDesignConfig) => void;
   onLaunchCockpit: () => void;
+  savedColorThemes?: SavedCustomTheme[];
+  onChangeCustomColors?: (next: CustomColorTheme) => void;
+  onSaveNamedColorTheme?: (name: string, theme: CustomColorTheme) => void;
+  onDeleteSavedColorTheme?: (id: string) => void;
+  onResetDefaultColors?: () => void;
 }
 
 const ACCENT_PALETTE = [
@@ -61,9 +73,14 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
   onSaveNamedDesign,
   onImportConfig,
   onLaunchCockpit,
+  savedColorThemes = [],
+  onChangeCustomColors,
+  onSaveNamedColorTheme,
+  onDeleteSavedColorTheme,
+  onResetDefaultColors,
 }) => {
   const lang = config.language;
-  const [tab, setTab] = useState<'style' | 'widgets' | 'apps' | 'sync'>('style');
+  const [tab, setTab] = useState<'colors' | 'style' | 'widgets' | 'apps' | 'sync'>('colors');
   const [designNameInput, setDesignNameInput] = useState(config.name);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [newAppName, setNewAppName] = useState('');
@@ -231,9 +248,10 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Controls Panel */}
         <aside className="xl:col-span-4 glass-panel rounded-2xl p-5 space-y-5">
-          <div className="grid grid-cols-4 gap-1 p-1 bg-white/[0.04] rounded-xl border border-white/8">
+          <div className="grid grid-cols-5 gap-1 p-1 bg-white/[0.04] rounded-xl border border-white/8">
             {(
               [
+                ['colors', lang === 'ar' ? 'الألوان' : 'Colors'],
                 ['style', lang === 'ar' ? 'المظهر' : 'Style'],
                 ['widgets', lang === 'ar' ? 'الأدوات' : 'Widgets'],
                 ['apps', lang === 'ar' ? 'التطبيقات' : 'Apps'],
@@ -244,7 +262,7 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                className={`py-2 text-[11px] font-medium rounded-lg transition-colors whitespace-nowrap ${
                   tab === id ? 'bg-white/14 text-white' : 'text-zinc-400 hover:text-white'
                 }`}
               >
@@ -252,6 +270,23 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
               </button>
             ))}
           </div>
+
+          {tab === 'colors' && (
+            <div className="text-xs space-y-3">
+              <p className="text-zinc-300 leading-relaxed">
+                {lang === 'ar'
+                  ? 'يمكنك تعديل كل لون (الخلفية، الأزرار، البطاقات، الساعة، العداد، النصوص، الفواصل) من استوديو الألوان الكامل أسفل الصفحة مع معاينة مباشرة فورية.'
+                  : 'Use the full Color Theme Studio below to customize every surface live alongside the cockpit preview.'}
+              </p>
+              <a
+                href="#designer-color-studio"
+                className="inline-flex items-center justify-center w-full py-2.5 rounded-xl font-bold text-white"
+                style={{ backgroundColor: config.accentColor }}
+              >
+                {lang === 'ar' ? 'فتح استوديو الألوان الكامل ↓' : 'Open Full Color Studio ↓'}
+              </a>
+            </div>
+          )}
 
           {tab === 'style' && (
             <div className="space-y-5">
@@ -715,6 +750,40 @@ export const DesignerView: React.FC<DesignerViewProps> = ({
           />
         </div>
       </div>
+
+      {/* Full-Width Interactive Color Theme Studio inside Designer */}
+      <section id="designer-color-studio" className="glass-panel rounded-2xl p-5 sm:p-6">
+        <ColorThemeStudio
+          lang={lang}
+          theme={config.customColors || DEFAULT_CUSTOM_THEME}
+          savedThemes={savedColorThemes}
+          onChangeTheme={(next) => {
+            if (onChangeCustomColors) {
+              onChangeCustomColors(next);
+            } else {
+              onUpdateConfig((p) => ({
+                ...p,
+                accentColor: next.selectedBg,
+                customColors: next,
+                updatedAt: new Date().toISOString(),
+              }));
+            }
+          }}
+          onSaveNamedTheme={(name, theme) => onSaveNamedColorTheme?.(name, theme)}
+          onDeleteSavedTheme={(id) => onDeleteSavedColorTheme?.(id)}
+          onResetDefaultColors={() => {
+            if (onResetDefaultColors) {
+              onResetDefaultColors();
+            } else {
+              onUpdateConfig((p) => ({
+                ...p,
+                customColors: { ...DEFAULT_CUSTOM_THEME },
+                updatedAt: new Date().toISOString(),
+              }));
+            }
+          }}
+        />
+      </section>
     </div>
   );
 };

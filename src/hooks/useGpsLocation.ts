@@ -11,6 +11,7 @@ import {
   shouldAcceptFix,
   shouldUpdateLocationTarget,
 } from '../utils/gpsEngine';
+import { getReliableSpeedKmh } from '../utils/smartPrefs';
 
 export interface NativeLocationBridge {
   isLocationEnabled?: () => boolean;
@@ -43,6 +44,8 @@ export interface GpsLocationState {
   speedKmh: number | null;
   accuracyM: number | null;
   accuracyLevel: ReturnType<typeof classifyAccuracy>;
+  weakSignal: boolean;
+  speedSuppressed: boolean;
   lastError: string | null;
   isNativeLocation: boolean;
   isPermissionDenied: boolean;
@@ -134,15 +137,9 @@ export function useGpsLocation(options: UseGpsLocationOptions): GpsLocationState
 
     if (oneShotCbRef.current) {
       const cb = oneShotCbRef.current;
-      // If accuracy is good enough (<= 100m), deliver immediately; otherwise still deliver if waiting
-      if ((candidate.accuracyM ?? 999) <= 120) {
-        oneShotCbRef.current = null;
-        cb(resolved.city, candidate);
-      } else {
-        cb(resolved.city, candidate);
-        oneShotCbRef.current = null;
-      }
+      oneShotCbRef.current = null;
       lastCitySyncCoordRef.current = { lat: candidate.latitude, lon: candidate.longitude };
+      cb(resolved.city, candidate);
       return;
     }
 
@@ -489,13 +486,16 @@ export function useGpsLocation(options: UseGpsLocationOptions): GpsLocationState
   }, [enabled, start, stop, clearTimers]);
 
   const currentFix = fix && !isFixStale(fix.timestampMs, Date.now(), 45_000) ? fix : null;
+  const speedQuality = getReliableSpeedKmh(currentFix?.speedKmh, currentFix?.accuracyM);
 
   return {
     status,
     fix: currentFix,
-    speedKmh: currentFix ? currentFix.speedKmh : null,
+    speedKmh: speedQuality.value,
     accuracyM: currentFix ? currentFix.accuracyM : null,
     accuracyLevel: classifyAccuracy(currentFix?.accuracyM),
+    weakSignal: speedQuality.weakSignal,
+    speedSuppressed: speedQuality.suppressed,
     lastError,
     isNativeLocation,
     isPermissionDenied: status === 'denied',

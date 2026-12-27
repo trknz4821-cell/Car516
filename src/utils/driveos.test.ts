@@ -1001,4 +1001,137 @@ test('Quran catalog and audio engine enforce 114 Surahs, APK-safe MP3 URLs, and 
   unsubB();
 });
 
+test('colorTheme converts HEX/RGB/HSL accurately, evaluates contrast warnings, fixes readability, and sanitizes corrupt values', async () => {
+  const {
+    BUILT_IN_COLOR_THEMES,
+    DEFAULT_CUSTOM_THEME,
+    applyAutoNightTint,
+    applyContrastSuggestions,
+    buildThemeCssVars,
+    contrastRatio,
+    evaluateThemeContrast,
+    hexToHsl,
+    hexToRgb,
+    hslToHex,
+    hydrateCustomColorTheme,
+    hydrateSavedThemes,
+    isLightColor,
+    normalizeHex,
+    rgbToHex,
+  } = await import('./colorTheme');
 
+  // HEX / RGB / HSL conversions & normalization
+  assert.equal(normalizeHex('#abc'), '#AABBCC');
+  assert.equal(normalizeHex('3b82f6'), '#3B82F6');
+  assert.equal(normalizeHex('not-a-hex', '#112233'), '#112233');
+  assert.deepEqual(hexToRgb('#3B82F6'), { r: 59, g: 130, b: 246 });
+  assert.equal(rgbToHex(59, 130, 246), '#3B82F6');
+  const hsl = hexToHsl('#FF0000');
+  assert.deepEqual(hsl, { h: 0, s: 100, l: 50 });
+  assert.equal(hslToHex(hsl.h, hsl.s, hsl.l), '#FF0000');
+  assert.equal(hslToHex(120, 100, 50), '#00FF00');
+  assert.equal(hslToHex(240, 100, 50), '#0000FF');
+
+  // Contrast checks & one-click suggestion fix
+  assert.ok(contrastRatio('#FFFFFF', '#000000') >= 20);
+  assert.equal(contrastRatio('#111111', '#111111'), 1);
+  assert.equal(isLightColor('#EDF1F6'), true);
+  assert.equal(isLightColor('#060709'), false);
+
+  const builtInOk = evaluateThemeContrast(DEFAULT_CUSTOM_THEME);
+  assert.equal(builtInOk.length, 0, 'Default theme must have zero contrast warnings');
+
+  const daylightTheme = BUILT_IN_COLOR_THEMES.find((t) => t.id === 'builtin-daylight-titanium')!.theme;
+  assert.equal(evaluateThemeContrast(daylightTheme).length, 0, 'Daylight Titanium must have zero contrast warnings');
+
+  const brokenTheme = {
+    ...DEFAULT_CUSTOM_THEME,
+    cardBg: '#0E121A',
+    textColor: '#10141D',
+    buttonBg: '#222222',
+    buttonText: '#252525',
+  };
+  const issues = evaluateThemeContrast(brokenTheme);
+  assert.ok(issues.length >= 2);
+  const fixed = applyContrastSuggestions(brokenTheme, issues);
+  assert.equal(evaluateThemeContrast(fixed).length, 0);
+
+  // buttonUseBgColor mirrors bgColor into --drive-btn-bg
+  const linkedVars = buildThemeCssVars({
+    ...DEFAULT_CUSTOM_THEME,
+    bgColor: '#123456',
+    buttonBg: '#ABCDEF',
+    buttonUseBgColor: true,
+  });
+  assert.equal(linkedVars['--drive-btn-bg'], '#123456');
+
+  // Hydration safely repairs corrupt stored colors and themes
+  const repaired = hydrateCustomColorTheme({ bgColor: 'zzz-invalid', cardBg: '#fff', buttonUseBgColor: true });
+  assert.equal(repaired.bgColor, DEFAULT_CUSTOM_THEME.bgColor);
+  assert.equal(repaired.cardBg, '#FFFFFF');
+  assert.equal(repaired.buttonUseBgColor, true);
+
+  assert.deepEqual(hydrateSavedThemes('{invalid'), []);
+  const saved = hydrateSavedThemes(JSON.stringify([{ id: 't1', name: 'ثيم اختبار', theme: { bgColor: '#112233' } }]));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].theme.bgColor, '#112233');
+
+  // Auto-night smoothly dims light themes while leaving dark themes untouched
+  const dimmed = applyAutoNightTint(daylightTheme, true, true);
+  assert.equal(isLightColor(dimmed.bgColor), false);
+  const unchangedDay = applyAutoNightTint(daylightTheme, false, true);
+  assert.equal(unchangedDay.bgColor, daylightTheme.bgColor);
+  const unchangedDisabled = applyAutoNightTint(daylightTheme, true, false);
+  assert.equal(unchangedDisabled.bgColor, daylightTheme.bgColor);
+});
+
+test('smartPrefs handles midnight wrap, weak GPS speed suppression, performance tiers, action guards, and timestamps', async () => {
+  const {
+    DEFAULT_SMART_PREFS,
+    createActionGuard,
+    formatLastUpdatedTime,
+    getReliableSpeedKmh,
+    hydrateSmartPrefs,
+    isNightTimeHour,
+    resolveEffectivePerformanceTier,
+  } = await import('./smartPrefs');
+
+  // Midnight-wrapping night window (18:00 -> 06:00)
+  assert.equal(isNightTimeHour(new Date(2026, 11, 25, 22, 0), 18, 6), true);
+  assert.equal(isNightTimeHour(new Date(2026, 11, 25, 3, 0), 18, 6), true);
+  assert.equal(isNightTimeHour(new Date(2026, 11, 25, 12, 0), 18, 6), false);
+  assert.equal(isNightTimeHour(new Date(2026, 11, 25, 18, 0), 18, 6), true);
+  assert.equal(isNightTimeHour(new Date(2026, 11, 25, 6, 0), 18, 6), false);
+
+  // Weak GPS (>100m accuracy) suppresses unreliable speed
+  assert.deepEqual(getReliableSpeedKmh(88, 12), { value: 88, weakSignal: false, suppressed: false });
+  assert.deepEqual(getReliableSpeedKmh(88, 90), { value: 88, weakSignal: true, suppressed: false });
+  assert.deepEqual(getReliableSpeedKmh(88, 150), { value: null, weakSignal: true, suppressed: true });
+  assert.deepEqual(getReliableSpeedKmh(null, 150), { value: null, weakSignal: true, suppressed: false });
+
+  // Adaptive performance tiers
+  assert.equal(resolveEffectivePerformanceTier('lite', 8, 8), 'lite');
+  assert.equal(resolveEffectivePerformanceTier('auto', 2, 4), 'lite');
+  assert.equal(resolveEffectivePerformanceTier('auto', 4, 2), 'lite');
+  assert.equal(resolveEffectivePerformanceTier('auto', 4, 4), 'balanced');
+  assert.equal(resolveEffectivePerformanceTier('auto', 8, 8), 'high');
+
+  // Hydration guards bad values
+  const hydrated = hydrateSmartPrefs({ performanceMode: 'turbo' as 'auto', nightStartHour: 99, rememberLastView: true });
+  assert.equal(hydrated.performanceMode, 'auto');
+  assert.equal(hydrated.nightStartHour, 23);
+  assert.equal(hydrated.rememberLastView, true);
+  assert.equal(hydrated.autoNightMode, DEFAULT_SMART_PREFS.autoNightMode);
+
+  // Rapid double-tap cooldown guard
+  const guard = createActionGuard(500);
+  assert.equal(guard.canRun(), true);
+  assert.equal(guard.canRun(), false);
+  guard.reset();
+  assert.equal(guard.canRun(), true);
+
+  // Freshness timestamp label
+  assert.equal(formatLastUpdatedTime(new Date().toISOString(), 'ar'), 'الآن');
+  assert.equal(formatLastUpdatedTime(new Date(Date.now() - 12 * 60_000).toISOString(), 'ar'), 'منذ 12 د');
+  assert.equal(formatLastUpdatedTime(null, 'ar'), '');
+});

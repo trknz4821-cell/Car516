@@ -21,6 +21,25 @@ import {
 import { buildWeatherFromOpenMeteo } from './utils/weatherLogic';
 import { LivePrayerTimings, PrayerNameKey } from './utils/prayerTimes';
 import { GpsFix } from './utils/gpsEngine';
+import {
+  applyAutoNightTint,
+  applyThemeToDocument,
+  CustomColorTheme,
+  DEFAULT_CUSTOM_THEME,
+  hydrateCustomColorTheme,
+  hydrateSavedThemes,
+  SavedCustomTheme,
+} from './utils/colorTheme';
+import {
+  DEFAULT_SMART_PREFS,
+  hydrateSmartPrefs,
+  isNightTimeHour,
+  loadLastView,
+  resolveEffectivePerformanceTier,
+  saveLastView,
+  STORAGE_ADHKAR_LAST_INDEX,
+  STORAGE_LAST_VIEW,
+} from './utils/smartPrefs';
 import { useGpsLocation } from './hooks/useGpsLocation';
 import { useRearCamera } from './hooks/useRearCamera';
 import { useVehicleAccount } from './hooks/useVehicleAccount';
@@ -49,6 +68,7 @@ const STORAGE_CUSTOM_ADHKAR = 'driveos_custom_adhkar_v1';
 const STORAGE_LAST_WEATHER = 'driveos_last_weather_v1';
 const STORAGE_WEATHER_BY_CITY = 'driveos_weather_cache_by_city_v1';
 const STORAGE_ALADHAN_CACHE = 'driveos_aladhan_cache_v1';
+const STORAGE_SAVED_COLOR_THEMES = 'driveos_saved_color_themes_v1';
 
 function buildCoordKey(lat: number, lon: number): string {
   return `${lat.toFixed(2)},${lon.toFixed(2)}`;
@@ -198,12 +218,29 @@ function DriveOsApp() {
     if (v === 'remote') return 'remote';
     if (v === 'pair') return 'pair';
     if (v === 'videos') return 'videos';
+    if (v === 'designer') return 'designer';
+    if (v === 'settings') return 'settings';
+    if (v === 'themes') return 'themes';
+    if (v === 'cars') return 'cars';
     if (
       v === 'cockpit' ||
       params.get('autostart') === '1' ||
       window.location.hostname === 'appassets.driveos.local'
     ) {
       return 'cockpit';
+    }
+    // Smart restore: reopen last visited page if enabled in saved preferences
+    try {
+      const rawCfg = persistGet(STORAGE_ACTIVE_CONFIG);
+      if (rawCfg) {
+        const parsed = JSON.parse(rawCfg) as Partial<DriveDesignConfig>;
+        if (parsed?.smartPrefs?.rememberLastView) {
+          const last = loadLastView();
+          if (last) return last;
+        }
+      }
+    } catch {
+      // ignore corrupted config
     }
     return 'home';
   });
@@ -237,6 +274,8 @@ function DriveOsApp() {
             },
             travelDua: { ...DEFAULT_DESIGN_CONFIG.travelDua, ...(parsed.travelDua || {}) },
             rearCamera: hydrateRearCameraSettings(parsed.rearCamera, DEFAULT_REAR_CAMERA_SETTINGS),
+            customColors: hydrateCustomColorTheme(parsed.customColors),
+            smartPrefs: hydrateSmartPrefs(parsed.smartPrefs),
             androidPrefs: {
               ...DEFAULT_DESIGN_CONFIG.androidPrefs,
               ...(parsed.androidPrefs || {}),
@@ -290,6 +329,11 @@ function DriveOsApp() {
     }
     return THEME_PRESETS;
   });
+
+  const [savedColorThemes, setSavedColorThemes] = useState<SavedCustomTheme[]>(() =>
+    hydrateSavedThemes(persistGet(STORAGE_SAVED_COLOR_THEMES)),
+  );
+  const [nightTick, setNightTick] = useState(0);
 
   const [adhkarLibrary, setAdhkarLibrary] = useState<DhikrEntry[]>(() => {
     try {
@@ -419,13 +463,47 @@ function DriveOsApp() {
     }
   }, [view, vehicleAccount]);
 
-  // Sync HTML dir, lang, and accent CSS variable
+  // Re-evaluate auto-night mode gently once per minute when enabled
+  useEffect(() => {
+    if (!config.smartPrefs?.autoNightMode) return undefined;
+    const id = window.setInterval(() => setNightTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, [config.smartPrefs?.autoNightMode]);
+
+  // Sync HTML dir, lang, full custom color theme variables, and adaptive performance tier
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    document.documentElement.style.setProperty('--drive-accent', config.accentColor);
-    document.documentElement.style.setProperty('--drive-accent-glow', `${config.accentColor}44`);
-  }, [lang, config.accentColor]);
+    const baseColors = hydrateCustomColorTheme(config.customColors);
+    const sp = hydrateSmartPrefs(config.smartPrefs);
+    const isNight = isNightTimeHour(new Date(), sp.nightStartHour, sp.nightEndHour);
+    const effective = applyAutoNightTint(baseColors, isNight, sp.autoNightMode);
+    applyThemeToDocument(effective);
+    // Keep legacy accent vars synced with custom theme selected/accent color
+    document.documentElement.style.setProperty('--drive-accent', effective.selectedBg || config.accentColor);
+    document.documentElement.style.setProperty('--drive-accent-glow', `${effective.selectedBg || config.accentColor}55`);
+
+    const navAny = navigator as Navigator & { deviceMemory?: number };
+    const tier = resolveEffectivePerformanceTier(
+      sp.performanceMode,
+      navigator.hardwareConcurrency,
+      navAny.deviceMemory,
+    );
+    document.documentElement.classList.remove('perf-lite', 'perf-balanced', 'perf-high');
+    document.documentElement.classList.add(`perf-${tier}`);
+  }, [lang, config.accentColor, config.customColors, config.smartPrefs, nightTick]);
+
+  // Persist last visited view when rememberLastView is enabled
+  useEffect(() => {
+    if (config.smartPrefs?.rememberLastView) {
+      saveLastView(view);
+    }
+  }, [view, config.smartPrefs?.rememberLastView]);
+
+  // Persist custom named color themes safely
+  useEffect(() => {
+    persistSetDebounced(STORAGE_SAVED_COLOR_THEMES, JSON.stringify(savedColorThemes), 240);
+  }, [savedColorThemes]);
 
   // Debounced non-blocking persistence (flushes cleanly on hide/unload)
   useEffect(() => {
@@ -713,18 +791,63 @@ function DriveOsApp() {
   };
 
   const applyTheme = (theme: ThemePreset) => {
+    setConfig((prev) => {
+      const base = hydrateCustomColorTheme(prev.customColors);
+      return {
+        ...prev,
+        themeId: theme.id,
+        accentColor: theme.accentColor,
+        secondaryAccent: theme.secondaryAccent,
+        wallpaperUrl: theme.wallpaperUrl,
+        speedometerStyle: theme.speedometerStyle,
+        clockStyle: theme.clockStyle,
+        iconShape: theme.iconShape,
+        customColors: {
+          ...base,
+          selectedBg: theme.accentColor,
+          speedometerColor: theme.accentColor,
+          iconColor: theme.accentColor,
+          buttonPressedBg: theme.accentColor,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const handleChangeCustomColors = useCallback((nextColors: CustomColorTheme) => {
     setConfig((prev) => ({
       ...prev,
-      themeId: theme.id,
-      accentColor: theme.accentColor,
-      secondaryAccent: theme.secondaryAccent,
-      wallpaperUrl: theme.wallpaperUrl,
-      speedometerStyle: theme.speedometerStyle,
-      clockStyle: theme.clockStyle,
-      iconShape: theme.iconShape,
+      accentColor: nextColors.selectedBg,
+      speedometerStyle: prev.speedometerStyle,
+      customColors: nextColors,
       updatedAt: new Date().toISOString(),
     }));
-  };
+  }, []);
+
+  const handleSaveNamedColorTheme = useCallback((name: string, themeColors: CustomColorTheme) => {
+    const entry: SavedCustomTheme = {
+      id: `ctheme_${Date.now()}`,
+      name,
+      theme: { ...themeColors },
+      createdAt: new Date().toISOString(),
+      isBuiltIn: false,
+    };
+    setSavedColorThemes((prev) => [entry, ...prev]);
+  }, []);
+
+  const handleDeleteSavedColorTheme = useCallback((id: string) => {
+    setSavedColorThemes((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const handleResetDefaultColors = useCallback(() => {
+    setConfig((prev) => ({
+      ...prev,
+      accentColor: DEFAULT_DESIGN_CONFIG.accentColor,
+      secondaryAccent: DEFAULT_DESIGN_CONFIG.secondaryAccent,
+      customColors: { ...DEFAULT_CUSTOM_THEME },
+      updatedAt: new Date().toISOString(),
+    }));
+  }, []);
 
   const handleSaveNamedDesign = (name: string) => {
     const saved: DriveDesignConfig = {
@@ -790,8 +913,17 @@ function DriveOsApp() {
     persistRemove('driveos_radio_volume_v1');
     persistRemove('driveos_native_fm_favorites_v1');
     persistRemove('driveos_native_fm_last_id_v1');
-    setConfig(DEFAULT_DESIGN_CONFIG);
+    persistRemove('driveos_audio_resume_positions_v1');
+    persistRemove(STORAGE_ADHKAR_LAST_INDEX);
+    persistRemove(STORAGE_LAST_VIEW);
+    persistRemove(STORAGE_SAVED_COLOR_THEMES);
+    setConfig({
+      ...DEFAULT_DESIGN_CONFIG,
+      customColors: { ...DEFAULT_CUSTOM_THEME },
+      smartPrefs: { ...DEFAULT_SMART_PREFS },
+    });
     setSavedDesigns([]);
+    setSavedColorThemes([]);
     setFavoriteThemes(['mercedes-luxury', 'gold-edition']);
     setThemes(THEME_PRESETS);
     setAdhkarLibrary(INITIAL_ADHKAR_LIBRARY);
@@ -851,18 +983,25 @@ function DriveOsApp() {
 
   return (
     <div
-      className={`min-h-screen bg-[#060709] text-[#F1F3F6] flex flex-col ${
+      className={`min-h-screen flex flex-col ${
         config.androidPrefs.tvRemoteMode ? 'tv-mode' : ''
       }`}
+      style={{ backgroundColor: 'var(--drive-bg)', color: 'var(--drive-text)' }}
     >
       {/* Clean Top Bar: Wordmark | 5 nav links | Free Launch CTA */}
-      <header className="sticky top-0 z-40 border-b border-white/8 bg-[#060709]/85 backdrop-blur-xl">
+      <header
+        className="sticky top-0 z-40 border-b backdrop-blur-xl"
+        style={{
+          backgroundColor: 'var(--drive-card-bottom)',
+          borderColor: 'var(--drive-divider)',
+        }}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => navigate('home')}
-            className="text-lg font-bold tracking-[0.16em] text-white whitespace-nowrap shrink-0"
-            style={{ fontFamily: 'Outfit, sans-serif' }}
+            className="text-lg font-bold tracking-[0.16em] whitespace-nowrap shrink-0"
+            style={{ fontFamily: 'Outfit, sans-serif', color: 'var(--drive-text)' }}
           >
             DRIVE OS
           </button>
@@ -875,11 +1014,12 @@ function DriveOsApp() {
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`text-sm font-medium whitespace-nowrap shrink-0 pb-0.5 transition-colors border-b ${
-                    active
-                      ? 'text-white border-white'
-                      : 'text-zinc-400 border-transparent hover:text-white'
-                  }`}
+                  className="text-sm font-medium whitespace-nowrap shrink-0 pb-0.5 transition-opacity hover:opacity-100 border-b"
+                  style={{
+                    color: active ? 'var(--drive-text)' : 'var(--drive-text-secondary)',
+                    borderColor: active ? 'var(--drive-selected-bg)' : 'transparent',
+                    opacity: active ? 1 : 0.9,
+                  }}
                 >
                   {lang === 'ar' ? item.ar : item.en}
                 </button>
@@ -891,19 +1031,32 @@ function DriveOsApp() {
             <button
               type="button"
               onClick={() => navigate('settings')}
-              className="hidden sm:inline-flex items-center px-3 py-2 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-medium text-zinc-200 hover:bg-white/[0.12] whitespace-nowrap shrink-0 transition-colors"
+              className="hidden sm:inline-flex items-center px-3 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--drive-btn-bg)',
+                borderColor: 'var(--drive-btn-border)',
+                color: 'var(--drive-btn-text)',
+              }}
             >
               {lang === 'ar' ? 'الإعدادات' : 'Settings'}
             </button>
 
             <button
               type="button"
+              data-testid="quick-return-cockpit-btn"
               onClick={() => navigate('cockpit')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-opacity hover:opacity-95"
-              style={{ backgroundColor: config.accentColor }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-opacity hover:opacity-95"
+              style={{
+                backgroundColor: 'var(--drive-selected-bg)',
+                color: 'var(--drive-btn-text)',
+              }}
             >
               <Play size={13} />
-              <span>{lang === 'ar' ? 'تشغيل الشاشة' : 'Launch OS'}</span>
+              <span>
+                {view === 'home'
+                  ? lang === 'ar' ? 'تشغيل الشاشة' : 'Launch OS'
+                  : lang === 'ar' ? 'لوحة القيادة' : 'Cockpit'}
+              </span>
             </button>
 
             <button
@@ -1018,6 +1171,11 @@ function DriveOsApp() {
             onSaveNamedDesign={handleSaveNamedDesign}
             onImportConfig={(imported) => setConfig(imported)}
             onLaunchCockpit={() => navigate('cockpit')}
+            savedColorThemes={savedColorThemes}
+            onChangeCustomColors={handleChangeCustomColors}
+            onSaveNamedColorTheme={handleSaveNamedColorTheme}
+            onDeleteSavedColorTheme={handleDeleteSavedColorTheme}
+            onResetDefaultColors={handleResetDefaultColors}
           />
         )}
 
@@ -1037,6 +1195,11 @@ function DriveOsApp() {
             rearCamera={rearCameraState}
             onUpdateConfig={setConfig}
             onResetAllData={handleResetAllData}
+            savedColorThemes={savedColorThemes}
+            onChangeCustomColors={handleChangeCustomColors}
+            onSaveNamedColorTheme={handleSaveNamedColorTheme}
+            onDeleteSavedColorTheme={handleDeleteSavedColorTheme}
+            onResetDefaultColors={handleResetDefaultColors}
           />
         )}
 
@@ -1113,42 +1276,48 @@ function DriveOsApp() {
       </main>
 
       {/* Quiet Footer */}
-      <footer className="border-t border-white/8 mt-auto">
+      <footer className="border-t mt-auto" style={{ borderColor: 'var(--drive-divider)' }}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-1">
-            <div className="font-bold tracking-[0.16em] text-sm text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>
+            <div
+              className="font-bold tracking-[0.16em] text-sm"
+              style={{ fontFamily: 'Outfit, sans-serif', color: 'var(--drive-text)' }}
+            >
               DRIVE OS
             </div>
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs" style={{ color: 'var(--drive-text-secondary)' }}>
               {lang === 'ar'
                 ? 'منصة مجانية بالكامل لتصميم وتشغيل واجهات السيارات وشاشات العرض الذكية · 2026'
                 : 'Free smart automotive cockpit design & launcher platform · © 2026 DRIVE OS'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-400">
-            <button type="button" onClick={() => navigate('videos')} className="hover:text-white transition-colors">
+          <div
+            className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs"
+            style={{ color: 'var(--drive-text-secondary)' }}
+          >
+            <button type="button" onClick={() => navigate('videos')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'مكتبة الفيديوهات' : 'Video Library'}
             </button>
-            <button type="button" onClick={() => navigate('pair')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('pair')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'الربط بالجوال' : 'Pair Phone'}
             </button>
-            <button type="button" onClick={() => navigate('remote')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('remote')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'لوحة الجوال' : 'Mobile Remote'}
             </button>
-            <button type="button" onClick={() => navigate('guide')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('guide')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'شرح التثبيت' : 'Install Guide'}
             </button>
-            <button type="button" onClick={() => navigate('faq')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('faq')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'الأسئلة الشائعة' : 'FAQ'}
             </button>
-            <button type="button" onClick={() => navigate('settings')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('settings')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'الإعدادات' : 'Settings'}
             </button>
-            <button type="button" onClick={() => navigate('account')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('account')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'التصاميم المحفوظة' : 'Saved Designs'}
             </button>
-            <button type="button" onClick={() => navigate('admin')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('admin')} className="hover:opacity-100 opacity-85 transition-opacity">
               {lang === 'ar' ? 'إدارة المحتوى' : 'Content'}
             </button>
             <button
@@ -1159,7 +1328,8 @@ function DriveOsApp() {
                   language: prev.language === 'ar' ? 'en' : 'ar',
                 }))
               }
-              className="text-zinc-300 hover:text-white font-medium transition-colors"
+              className="font-semibold hover:opacity-80 transition-opacity"
+              style={{ color: 'var(--drive-text)' }}
             >
               {lang === 'ar' ? 'English' : 'العربية'}
             </button>

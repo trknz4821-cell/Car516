@@ -48,13 +48,18 @@ export const GlobalAudioMiniBar: React.FC<GlobalAudioMiniBarProps> = ({
 
   return (
     <div
-      className="fixed bottom-3 inset-x-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-[min(640px,92vw)] z-40 rounded-2xl border border-white/15 bg-[#090D15]/95 backdrop-blur-xl shadow-2xl overflow-hidden"
+      className="fixed bottom-3 inset-x-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-[min(640px,92vw)] z-40 rounded-2xl border backdrop-blur-xl shadow-2xl overflow-hidden"
+      style={{
+        backgroundColor: 'var(--drive-card-bottom)',
+        borderColor: 'var(--drive-border)',
+        color: 'var(--drive-text)',
+      }}
       dir={isAr ? 'rtl' : 'ltr'}
     >
       <div className="h-1 w-full bg-white/10">
         <div
-          className="h-full bg-emerald-400 transition-[width] duration-150"
-          style={{ width: `${pct}%` }}
+          className="h-full transition-[width] duration-150"
+          style={{ width: `${pct}%`, backgroundColor: 'var(--drive-indicator)' }}
         />
       </div>
 
@@ -66,21 +71,31 @@ export const GlobalAudioMiniBar: React.FC<GlobalAudioMiniBarProps> = ({
           }}
           className="flex items-center gap-2.5 min-w-0 flex-1 text-start"
         >
-          <span className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 flex items-center justify-center shrink-0">
+          <span
+            className="w-9 h-9 rounded-xl border flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: 'var(--drive-accent-soft)',
+              color: 'var(--drive-icon)',
+              borderColor: 'var(--drive-border)',
+            }}
+          >
             <BookOpen size={17} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs sm:text-sm font-extrabold text-white truncate">
+              <span className="text-xs sm:text-sm font-extrabold truncate" style={{ color: 'var(--drive-text)' }}>
                 {isAr ? snap.track.titleAr : snap.track.titleEn}
               </span>
               {snap.sourceMode === 'offline' && (
-                <WifiOff size={11} className="text-emerald-300 shrink-0" />
+                <WifiOff size={11} className="shrink-0" style={{ color: 'var(--drive-indicator)' }} />
               )}
             </div>
-            <div className="text-[10.5px] text-zinc-400 truncate flex items-center gap-2">
+            <div
+              className="text-[10.5px] truncate flex items-center gap-2"
+              style={{ color: 'var(--drive-text-secondary)' }}
+            >
               <span>{isAr ? snap.track.subtitleAr : snap.track.subtitleEn}</span>
-              <span className="font-display-num" dir="ltr">
+              <span className="font-display-num" dir="ltr" style={{ color: 'var(--drive-number)' }}>
                 {formatMiniTime(snap.currentTimeSec)}
                 {snap.durationSec > 0 ? ` / ${formatMiniTime(snap.durationSec)}` : ''}
               </span>

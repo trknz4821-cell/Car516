@@ -19,6 +19,7 @@ import {
   resetSectionProgress,
 } from '../../utils/adhkarProgress';
 import { splitIntoHighlightClauses } from '../../utils/recitationMatcher';
+import { loadLastAdhkarIndex, saveLastAdhkarIndex } from '../../utils/smartPrefs';
 import { LuxuryAudioPlayer } from './LuxuryAudioPlayer';
 
 interface AdhkarCounterModalProps {
@@ -60,21 +61,29 @@ export const AdhkarCounterModal: React.FC<AdhkarCounterModalProps> = ({
     [currentItem],
   );
 
-  // Jump to first incomplete item whenever opening modal
+  // Smart Resume: return to exact last opened dhikr (or first incomplete item)
   useEffect(() => {
     if (!open) return;
+    const savedIdx = loadLastAdhkarIndex(section);
     const firstIncomplete = items.findIndex((it) => (progress.counts[it.id] ?? 0) < it.targetCount);
-    setCurrentIndex(firstIncomplete >= 0 ? firstIncomplete : 0);
+    if (savedIdx !== null && savedIdx >= 0 && savedIdx < items.length) {
+      setCurrentIndex(savedIdx);
+    } else {
+      setCurrentIndex(firstIncomplete >= 0 ? firstIncomplete : 0);
+    }
     setShowList(false);
     setActiveClauseIdx(null);
     setIsAudioPlaying(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, section]);
 
-  // Clear highlight when changing item
+  // Clear highlight and persist last viewed item index
   useEffect(() => {
     setActiveClauseIdx(null);
-  }, [safeIndex]);
+    if (open) {
+      saveLastAdhkarIndex(section, safeIndex);
+    }
+  }, [open, section, safeIndex]);
 
   // TV remote / keyboard support
   useEffect(() => {

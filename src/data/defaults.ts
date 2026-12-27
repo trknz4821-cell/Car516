@@ -1,5 +1,7 @@
 import { ApkRelease, AppFolder, AppShortcut, DriveDesignConfig } from '../types/driveos';
 import { CAR_ASSETS } from './cars';
+import { DEFAULT_CUSTOM_THEME } from '../utils/colorTheme';
+import { DEFAULT_SMART_PREFS } from '../utils/smartPrefs';
 
 export const DEFAULT_APPS: AppShortcut[] = [
   {
@@ -227,6 +229,8 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
     autoReadAloud: false,
   },
   rearCamera: DEFAULT_REAR_CAMERA_SETTINGS,
+  customColors: { ...DEFAULT_CUSTOM_THEME },
+  smartPrefs: { ...DEFAULT_SMART_PREFS },
   androidPrefs: {
     autoLaunchOnBoot: true,
     setAsDefaultLauncher: false,

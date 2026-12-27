@@ -67,22 +67,31 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
     return (
       <div className="flex flex-col items-center justify-center w-full py-2">
         <div
-          className="font-display-num font-bold tracking-tight leading-none text-white"
+          className="font-display-num font-bold tracking-tight leading-none"
           style={{
+            color: 'var(--drive-speed)',
             fontSize: size === 'xl' ? '6.2rem' : size === 'lg' ? '4.8rem' : size === 'sm' ? '3.1rem' : '4rem',
-            textShadow: `0 0 38px ${accentColor}55`,
+            textShadow: '0 0 38px var(--drive-speed-glow)',
           }}
         >
           {displayValue}
         </div>
-        <div className="mt-1 text-xs font-semibold tracking-[0.26em] text-zinc-400">KM/H</div>
-        <div className="mt-5 w-full max-w-[230px] h-2.5 rounded-full bg-white/10 overflow-hidden p-0.5">
+        <div
+          className="mt-1 text-xs font-semibold tracking-[0.26em]"
+          style={{ color: 'var(--drive-text-secondary)' }}
+        >
+          KM/H
+        </div>
+        <div
+          className="mt-5 w-full max-w-[230px] h-2.5 rounded-full overflow-hidden p-0.5"
+          style={{ backgroundColor: 'var(--drive-divider)' }}
+        >
           <div
             className="h-full rounded-full transition-all duration-200"
             style={{
               width: `${Math.max(pct * 100, numericSpeed !== null ? 3 : 0)}%`,
-              backgroundColor: accentColor,
-              boxShadow: `0 0 14px ${accentColor}`,
+              backgroundColor: 'var(--drive-speed)',
+              boxShadow: '0 0 14px var(--drive-speed-glow)',
             }}
           />
         </div>
@@ -90,7 +99,12 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
           type="button"
           onClick={onRequestGps}
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
+          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-medium transition-opacity hover:opacity-90"
+          style={{
+            backgroundColor: 'var(--drive-btn-bg)',
+            borderColor: 'var(--drive-btn-border)',
+            color: 'var(--drive-btn-text)',
+          }}
         >
           <span className="w-2 h-2 rounded-full" style={{ backgroundColor: statusDotColor }} />
           <span>
@@ -117,7 +131,7 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                 className="w-2.5 rounded-sm transition-all duration-150"
                 style={{
                   height: `${32 + (i / segments) * 68}%`,
-                  backgroundColor: lit ? segColor : 'rgba(255,255,255,0.09)',
+                  backgroundColor: lit ? segColor : 'var(--drive-divider)',
                   boxShadow: lit ? `0 0 10px ${segColor}88` : 'none',
                 }}
               />
@@ -126,21 +140,32 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
         </div>
         <div className="flex items-baseline gap-2.5">
           <span
-            className="font-display-num font-bold leading-none text-white"
+            className="font-display-num font-bold leading-none"
             style={{
+              color: 'var(--drive-speed)',
               fontSize: size === 'xl' ? '5.6rem' : size === 'lg' ? '4.4rem' : size === 'sm' ? '2.8rem' : '3.6rem',
-              textShadow: `0 0 34px ${accentColor}44`,
+              textShadow: '0 0 34px var(--drive-speed-glow)',
             }}
           >
             {displayValue}
           </span>
-          <span className="text-xs font-semibold tracking-widest text-zinc-400">KM/H</span>
+          <span
+            className="text-xs font-semibold tracking-widest"
+            style={{ color: 'var(--drive-text-secondary)' }}
+          >
+            KM/H
+          </span>
         </div>
         <button
           type="button"
           onClick={onRequestGps}
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
+          className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-medium transition-opacity hover:opacity-90"
+          style={{
+            backgroundColor: 'var(--drive-btn-bg)',
+            borderColor: 'var(--drive-btn-border)',
+            color: 'var(--drive-btn-text)',
+          }}
         >
           <span className="w-2 h-2 rounded-full" style={{ backgroundColor: statusDotColor }} />
           <span>
@@ -192,8 +217,8 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
             cx="110"
             cy="110"
             r="104"
-            fill="rgba(5,7,11,0.72)"
-            stroke="rgba(255,255,255,0.08)"
+            fill="var(--drive-card-bg)"
+            stroke="var(--drive-divider)"
             strokeWidth="1"
           />
           <circle
@@ -201,7 +226,8 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
             cy="110"
             r="96"
             fill="none"
-            stroke={isFuturistic ? `${accentColor}44` : 'rgba(255,255,255,0.06)'}
+            stroke={isFuturistic ? 'var(--drive-speed)' : 'var(--drive-border)'}
+            strokeOpacity={isFuturistic ? 0.45 : 0.6}
             strokeWidth="1"
             strokeDasharray={isFuturistic ? '4 6' : undefined}
           />
@@ -213,7 +239,7 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
               cy="110"
               r={r}
               fill="none"
-              stroke="rgba(255,255,255,0.09)"
+              stroke="var(--drive-divider)"
               strokeWidth={isLuxury ? '6' : '9'}
               strokeDasharray={`${arcLen} ${circ}`}
               strokeLinecap="round"
@@ -257,10 +283,10 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                 y2={y2}
                 stroke={
                   litTick
-                    ? accentColor
+                    ? 'var(--drive-speed)'
                     : isMajor
-                      ? 'rgba(255,255,255,0.6)'
-                      : 'rgba(255,255,255,0.18)'
+                      ? 'var(--drive-text-secondary)'
+                      : 'var(--drive-divider)'
                 }
                 strokeWidth={isMajor ? '2' : '1'}
                 strokeLinecap="round"
@@ -279,7 +305,7 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                   x={lx}
                   y={ly}
                   textAnchor="middle"
-                  fill="rgba(201,209,220,0.62)"
+                  fill="var(--drive-text-secondary)"
                   fontSize="9"
                   fontFamily="JetBrains Mono, Outfit, monospace"
                 >
@@ -311,10 +337,11 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
         {/* Center digital readout */}
         <div className="absolute inset-0 flex flex-col items-center justify-center pt-2 pointer-events-none">
           <span
-            className={`font-display-num font-bold leading-none tracking-tight ${
-              numericSpeed === null ? 'text-zinc-300 font-light' : 'text-white'
+            className={`font-display-num leading-none tracking-tight ${
+              numericSpeed === null ? 'font-light opacity-80' : 'font-bold'
             }`}
             style={{
+              color: numericSpeed !== null ? 'var(--drive-speed)' : 'var(--drive-number)',
               fontSize:
                 size === 'xl'
                   ? '3.9rem'
@@ -323,12 +350,15 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
                     : size === 'sm'
                       ? '2.1rem'
                       : '2.65rem',
-              textShadow: numericSpeed !== null ? `0 0 28px ${accentColor}77` : 'none',
+              textShadow: numericSpeed !== null ? '0 0 28px var(--drive-speed-glow)' : 'none',
             }}
           >
             {displayValue}
           </span>
-          <span className="mt-1 text-[10px] font-semibold tracking-[0.26em] text-zinc-400">
+          <span
+            className="mt-1 text-[10px] font-semibold tracking-[0.26em]"
+            style={{ color: 'var(--drive-text-secondary)' }}
+          >
             KM/H
           </span>
         </div>
@@ -338,7 +368,12 @@ export const SpeedometerGauge: React.FC<SpeedometerGaugeProps> = ({
         type="button"
         onClick={onRequestGps}
         dir={lang === 'ar' ? 'rtl' : 'ltr'}
-        className="mt-1 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors"
+        className="mt-1 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-medium transition-opacity hover:opacity-90"
+        style={{
+          backgroundColor: 'var(--drive-btn-bg)',
+          borderColor: 'var(--drive-btn-border)',
+          color: 'var(--drive-btn-text)',
+        }}
       >
         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} />
         <span>

@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Download,
   ExternalLink,
   Loader2,
@@ -22,6 +25,23 @@ interface DownloadAndGuideViewProps {
   onModeChange: (mode: 'download' | 'guide' | 'faq') => void;
 }
 
+interface PreviousReleaseSummary {
+  version: string;
+  versionCode: number;
+  fileName: string;
+  sizeLabel: string;
+  sha256: string;
+  publishedAt: string;
+}
+
+interface WebBuildParity {
+  matches: boolean | null;
+  apkWebBundle: string | null;
+  currentWebBundle: string | null;
+  apkBundleSizeBytes: number | null;
+  currentBundleSizeBytes: number | null;
+}
+
 interface ApkStatusResponse {
   available: boolean;
   verified: boolean;
@@ -32,17 +52,25 @@ interface ApkStatusResponse {
   sizeBytes: number;
   sizeLabel: string;
   sha256: string;
+  minSdkVersion: number | null;
+  targetSdkVersion: number | null;
   minAndroid: string;
   targetAndroid: string;
   signed: boolean;
   signatureScheme: string;
   updatedAt: string;
-  downloadUrl?: string;
-  directUrl?: string;
+  publishedAt: string;
+  downloadUrl: string;
+  directUrl: string;
+  latestUrl?: string;
+  previousReleases?: PreviousReleaseSummary[];
+  webBuildParity?: WebBuildParity;
+  notesAr?: string;
+  notesEn?: string;
   error?: string;
 }
 
-type DownloadPhase = 'idle' | 'starting' | 'downloading' | 'completed' | 'error';
+type DownloadPhase = 'idle' | 'starting' | 'downloading' | 'verifying' | 'completed' | 'error';
 
 function detectIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -57,8 +85,24 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatReleaseDate(iso: string | undefined, lang: 'ar' | 'en'): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-SA-u-ca-gregory' : 'en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(d);
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
+
 function hasValidApkZipMagic(bytes: Uint8Array): boolean {
-  // Real APK archives begin with local file header PK\x03\x04
   return (
     bytes.length >= 4 &&
     bytes[0] === 0x50 &&
@@ -68,24 +112,34 @@ function hasValidApkZipMagic(bytes: Uint8Array): boolean {
   );
 }
 
+async function computeSha256Hex(bytes: Uint8Array): Promise<string | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 const FAQ_ITEMS = [
   {
     qAr: 'هل تطبيق DRIVE OS مجاني بالكامل؟',
     qEn: 'Is DRIVE OS completely free?',
-    aAr: 'نعم. تحميل تطبيق DRIVE-OS.apk واستخدام جميع مميزات الموقع والتطبيق مجاني بالكامل دون أي اشتراكات أو رسوم أو تسجيل دخول.',
-    aEn: 'Yes. Downloading DRIVE-OS.apk and using every feature on both the website and Android app is completely free with no subscriptions, fees, or sign-in required.',
+    aAr: 'نعم. تحميل تطبيق DRIVE OS واستخدام جميع مميزات الموقع والتطبيق مجاني بالكامل دون أي اشتراكات أو رسوم أو تسجيل دخول.',
+    aEn: 'Yes. Downloading DRIVE OS and using every feature on both the website and Android app is completely free with no subscriptions, fees, or sign-in required.',
   },
   {
-    qAr: 'هل يتم تحميل ملف APK مباشر بدون ZIP؟',
-    qEn: 'Is it a direct APK download without ZIP?',
-    aAr: 'نعم. عند الضغط على زر التحميل يبدأ تنزيل ملف DRIVE-OS.apk الحقيقي والموقّع مباشرة في المتصفح دون الحاجة لفك الضغط.',
-    aEn: 'Yes. Tapping the download button streams the signed DRIVE-OS.apk directly in your browser with no ZIP archive to extract.',
+    qAr: 'كيف أضمن أنني أحمّل أحدث إصدار وليس نسخة قديمة؟',
+    qEn: 'How do I know I am downloading the latest release?',
+    aAr: 'يرتبط زر التحميل مباشرةً بملف إصدار يحمل رقم النسخة ورقم Build وبصمة SHA-256 الفعلية من سجل الإصدارات على الخادم مع تعطيل التخزين المؤقت (no-store)، ويتم التحقق من البصمة الرقمية تلقائياً بعد التحميل قبل حفظ الملف.',
+    aEn: 'The download button points to a versioned, immutable release filename tied to the server release manifest with anti-cache headers on status checks, and your browser verifies the SHA-256 checksum before saving.',
   },
   {
     qAr: 'ماذا أفعل إذا لم يبدأ الحفظ التلقائي على شاشة السيارة؟',
     qEn: 'What if automatic save does not start on my car display?',
-    aAr: 'استخدم رابط «التحميل المباشر لمتصفح Android وChrome» أسفل الزر الرئيسي ليبدأ التحميل عبر مدير التنزيلات الأصلي في Android مباشرةً.',
-    aEn: 'Tap the direct download link below the primary button to trigger Android DownloadManager directly.',
+    aAr: 'استخدم رابط «التحميل المباشر بالإصدار» أسفل الزر الرئيسي ليبدأ التحميل عبر مدير التنزيلات الأصلي في Android مباشرةً.',
+    aEn: 'Tap the versioned direct download link below the primary button to trigger Android DownloadManager directly.',
   },
   {
     qAr: 'هل يعمل التطبيق بدون إنترنت؟',
@@ -106,6 +160,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const [apkStatus, setApkStatus] = useState<ApkStatusResponse | null>(null);
   const [checking, setChecking] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const [downloadPhase, setDownloadPhase] = useState<DownloadPhase>('idle');
   const [progressPct, setProgressPct] = useState<number>(0);
@@ -121,17 +176,22 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const isEmbeddedApk =
     typeof window !== 'undefined' && window.location.hostname === 'appassets.driveos.local';
 
-  const downloadApiUrl = apkStatus?.downloadUrl || '/api/download/apk';
-  const directApkUrl = apkStatus?.directUrl || '/download/DRIVE-OS.apk';
+  const hasVerifiedRelease = Boolean(apkStatus?.verified && apkStatus.downloadUrl);
+  const versionedFileName = apkStatus?.fileName || 'DRIVE-OS.apk';
+  const versionedApiUrl = apkStatus?.downloadUrl || '';
+  const versionedDirectUrl = apkStatus?.directUrl || '';
+  const webParity = apkStatus?.webBuildParity;
+  const hasWebParityMismatch = webParity?.matches === false;
 
   const checkApkStatus = useCallback(
-    async (signal?: AbortSignal) => {
-      if (isEmbeddedApk) return;
+    async (signal?: AbortSignal): Promise<ApkStatusResponse | null> => {
+      if (isEmbeddedApk) return null;
       setChecking(true);
       setStatusError(null);
       try {
-        const res = await fetch('/api/apk-status', {
+        const res = await fetch(`/api/release/latest?t=${Date.now()}`, {
           cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' },
           signal,
         });
         if (!res.ok) {
@@ -142,18 +202,20 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
         if (!data.verified) {
           setStatusError(
             lang === 'ar'
-              ? 'ملف DRIVE-OS.apk غير متوفر حالياً على الخادم أو لم يجتز فحص السلامة. يرجى المحاولة مجدداً بعد قليل.'
-              : 'DRIVE-OS.apk is currently unavailable or failed server integrity verification.',
+              ? `أحدث إصدار APK غير متاح حالياً أو لم يجتز فحص السلامة (${data.error || 'خطأ تحقق'}). لن يتم توجيهك إلى نسخة قديمة.`
+              : `Latest APK release is unavailable or failed verification (${data.error || 'check failed'}). You will not be redirected to an older release.`,
           );
         }
+        return data;
       } catch {
         if (!signal?.aborted) {
           setStatusError(
             lang === 'ar'
-              ? 'تعذر التحقق من حالة الملف حالياً. تحقق من اتصال الإنترنت وأعد المحاولة.'
-              : 'Could not verify APK status right now. Check your connection and try again.',
+              ? 'تعذر التحقق من أحدث إصدار على الخادم حالياً. تحقق من اتصال الإنترنت وأعد المحاولة.'
+              : 'Could not verify the latest release on the server. Check your connection and retry.',
           );
         }
+        return null;
       } finally {
         if (!signal?.aborted) setChecking(false);
       }
@@ -181,8 +243,26 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
     setDownloadedBytes(0);
   };
 
+  const handleCopyDirectLink = async () => {
+    if (!versionedDirectUrl || typeof window === 'undefined') return;
+    const fullUrl = new URL(versionedDirectUrl, window.location.origin).toString();
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // Fallback: ignore if clipboard API denied
+    }
+  };
+
   const handleDirectDownload = async () => {
-    if (downloadPhase === 'starting' || downloadPhase === 'downloading') return;
+    if (
+      downloadPhase === 'starting' ||
+      downloadPhase === 'downloading' ||
+      downloadPhase === 'verifying'
+    ) {
+      return;
+    }
 
     setDownloadError(null);
     setLastSavedFileInfo(null);
@@ -194,7 +274,22 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
     downloadAbortRef.current = controller;
 
     try {
-      const response = await fetch(downloadApiUrl, {
+      // Always re-fetch latest release manifest right before downloading so a stale open tab never pulls an old APK
+      const freshStatus = await checkApkStatus(controller.signal);
+      if (controller.signal.aborted) return;
+
+      if (!freshStatus?.verified || !freshStatus.downloadUrl || !freshStatus.sha256) {
+        throw new Error(
+          lang === 'ar'
+            ? 'لا يوجد إصدار APK موثّق ومتاح للتحميل حالياً. لن يتم تحويلك إلى نسخة قديمة.'
+            : 'No verified APK release is currently available. Refusing to fall back to an older version.',
+        );
+      }
+
+      const targetUrl = freshStatus.downloadUrl;
+      const targetFileName = freshStatus.fileName;
+
+      const response = await fetch(targetUrl, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
@@ -206,26 +301,12 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
           const errJson = (await response.json()) as { error?: string };
           if (errJson?.error) serverReason = errJson.error;
         } catch {
-          // ignore non-JSON error body
-        }
-        if (response.status === 404) {
-          throw new Error(
-            lang === 'ar'
-              ? 'ملف DRIVE-OS.apk غير موجود على الخادم حالياً (HTTP 404). اضغط «إعادة المحاولة» أو أبلغ الدعم.'
-              : 'DRIVE-OS.apk was not found on the server (HTTP 404).',
-          );
-        }
-        if (response.status === 429) {
-          throw new Error(
-            lang === 'ar'
-              ? 'تم إرسال طلبات تحميل كثيرة خلال دقيقة واحدة. انتظر لحظة ثم أعد المحاولة.'
-              : 'Too many download requests. Please wait a moment and retry.',
-          );
+          // ignore non-JSON body
         }
         throw new Error(
           lang === 'ar'
-            ? `فشل بدء التحميل (رمز الخادم ${response.status})${serverReason ? `: ${serverReason}` : ''}`
-            : `Download failed (HTTP ${response.status})${serverReason ? `: ${serverReason}` : ''}`,
+            ? `فشل تحميل الإصدار v${freshStatus.version} (رمز الخادم ${response.status})${serverReason ? `: ${serverReason}` : ''}`
+            : `Failed to download v${freshStatus.version} (HTTP ${response.status})${serverReason ? `: ${serverReason}` : ''}`,
         );
       }
 
@@ -237,33 +318,34 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       ) {
         throw new Error(
           lang === 'ar'
-            ? `استجابة غير صالحة من الخادم (${contentType}) وليست ملف APK. لم يكتمل التحميل.`
+            ? `استجابة غير صالحة من الخادم (${contentType}) وليست ملف APK.`
             : `Unexpected content type from server (${contentType}). Expected an Android APK.`,
         );
       }
 
-      // If browser does not support ReadableStream, fall back cleanly to native anchor download
+      const serverSha = (response.headers.get('x-apk-sha256') || freshStatus.sha256).toLowerCase();
+      const serverVersion = response.headers.get('x-apk-version') || freshStatus.version;
+      const serverBuild = response.headers.get('x-apk-version-code') || String(freshStatus.versionCode);
+
       if (!response.body) {
         const fallback = document.createElement('a');
-        fallback.href = directApkUrl;
-        fallback.setAttribute('download', 'DRIVE-OS.apk');
+        fallback.href = freshStatus.directUrl || targetUrl;
+        fallback.setAttribute('download', targetFileName);
         document.body.appendChild(fallback);
         fallback.click();
         fallback.remove();
         setDownloadPhase('completed');
         setLastSavedFileInfo(
           lang === 'ar'
-            ? 'تم توجيه الطلب إلى مدير التنزيلات في المتصفح لتحميل DRIVE-OS.apk مباشرة.'
-            : 'Handed off DRIVE-OS.apk directly to your browser download manager.',
+            ? `تم توجيه الإصدار v${serverVersion} (Build ${serverBuild}) — ${targetFileName} إلى مدير التنزيلات.`
+            : `Handed off v${serverVersion} (Build ${serverBuild}) — ${targetFileName} to your download manager.`,
         );
         return;
       }
 
       const headerLen = Number(response.headers.get('content-length') || 0);
       const expectedTotal =
-        Number.isFinite(headerLen) && headerLen > 0
-          ? headerLen
-          : apkStatus?.sizeBytes || 0;
+        Number.isFinite(headerLen) && headerLen > 0 ? headerLen : freshStatus.sizeBytes;
       setTotalBytes(expectedTotal);
       setDownloadPhase('downloading');
 
@@ -283,23 +365,15 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
         }
       }
 
-      if (received < 1024) {
+      if (received < 1024 || (expectedTotal > 0 && received !== expectedTotal)) {
         throw new Error(
           lang === 'ar'
-            ? 'تم استلام ملف فارغ أو غير مكتمل من الخادم. يرجى إعادة المحاولة.'
-            : 'Received an empty or incomplete file from the server.',
+            ? `انقطع التحميل قبل الاكتمال (${formatMb(received)} من ${formatMb(expectedTotal)}). يرجى إعادة المحاولة.`
+            : `Download incomplete (${formatMb(received)} of ${formatMb(expectedTotal)}). Please retry.`,
         );
       }
 
-      if (headerLen > 0 && received !== headerLen) {
-        throw new Error(
-          lang === 'ar'
-            ? `انقطع التحميل قبل الاكتمال (${formatMb(received)} من ${formatMb(headerLen)}). أعد المحاولة.`
-            : `Download interrupted (${formatMb(received)} of ${formatMb(headerLen)}). Please retry.`,
-        );
-      }
-
-      // Assemble and verify real APK/ZIP signature bytes before triggering save
+      setDownloadPhase('verifying');
       const merged = new Uint8Array(received);
       let offset = 0;
       for (const chunk of chunks) {
@@ -310,8 +384,17 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       if (!hasValidApkZipMagic(merged)) {
         throw new Error(
           lang === 'ar'
-            ? 'الملف المستلم ليس حزمة APK صالحة (ترويسة الملف تالفة). يرجى إعادة المحاولة.'
-            : 'Downloaded file does not have a valid APK signature.',
+            ? 'الملف المستلم ليس حزمة APK صالحة (ترويسة الملف تالفة).'
+            : 'Downloaded file does not have a valid APK header.',
+        );
+      }
+
+      const downloadedSha = await computeSha256Hex(merged);
+      if (downloadedSha && serverSha && downloadedSha !== serverSha) {
+        throw new Error(
+          lang === 'ar'
+            ? 'بصمة الملف المنزّل لا تطابق بصمة الإصدار الرسمي (SHA-256). تم إلغاء الحفظ لحمايتك.'
+            : 'Downloaded file SHA-256 did not match the official release checksum. Save aborted.',
         );
       }
 
@@ -321,7 +404,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = objectUrl;
-      link.download = 'DRIVE-OS.apk';
+      link.download = targetFileName;
       link.rel = 'noopener';
       document.body.appendChild(link);
       link.click();
@@ -338,8 +421,8 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
       setDownloadPhase('completed');
       setLastSavedFileInfo(
         lang === 'ar'
-          ? `اكتمل تحميل DRIVE-OS.apk (${formatMb(received)}) بنجاح. افتح الملف من إشعار التنزيل أو مجلد التنزيلات لتثبيته.`
-          : `DRIVE-OS.apk (${formatMb(received)}) downloaded successfully. Open it from Downloads to install.`,
+          ? `اكتمل تحميل وتحقق ${targetFileName} — الإصدار v${serverVersion} (Build ${serverBuild} · ${formatMb(received)} · SHA-256: ${serverSha.slice(0, 12)}…) بنجاح.`
+          : `Downloaded & verified ${targetFileName} — v${serverVersion} (Build ${serverBuild} · ${formatMb(received)} · SHA-256: ${serverSha.slice(0, 12)}…).`,
       );
     } catch (err) {
       if (controller.signal.aborted) {
@@ -351,10 +434,9 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
         err instanceof Error
           ? err.message
           : lang === 'ar'
-            ? 'تعذر الاتصال بالخادم لإتمام التحميل. تحقق من الإنترنت وأعد المحاولة.'
-            : 'Could not reach the server to complete download. Check your network and retry.',
+            ? 'تعذر إتمام تحميل أحدث إصدار. تحقق من الإنترنت وأعد المحاولة.'
+            : 'Could not complete downloading the latest release. Check your network and retry.',
       );
-      void checkApkStatus();
     } finally {
       downloadAbortRef.current = null;
     }
@@ -363,17 +445,17 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
   const installSteps = [
     {
       step: '01',
-      titleAr: 'التحميل المجاني المباشر لملف DRIVE-OS.apk',
-      titleEn: 'Direct Free Download of DRIVE-OS.apk',
-      bodyAr: 'اضغط على زر «تحميل DRIVE OS» ليبدأ تنزيل الملف مباشرة مع مؤشر التقدم دون حساب وبدون ملفات مضغوطة.',
-      bodyEn: 'Tap the download button to stream DRIVE-OS.apk directly with live progress and no account or ZIP archive.',
+      titleAr: 'التحميل المجاني المباشر لأحدث إصدار موثّق',
+      titleEn: 'Direct Free Download of the Verified Release',
+      bodyAr: 'اضغط على زر «تحميل DRIVE OS» ليتم التحقق من رقم الإصدار والبصمة الرقمية SHA-256 ثم حفظ ملف APK باسم يحتوي رقم النسخة ورقم Build.',
+      bodyEn: 'Tap Download to verify the latest version and SHA-256 checksum, then save the versioned APK file directly.',
     },
     {
       step: '02',
       titleAr: 'فتح الملف من التنزيلات',
       titleEn: 'Open From Downloads',
-      bodyAr: 'اضغط على إشعار اكتمال التنزيل أو افتح مجلد التنزيلات في جهاز Android واختر DRIVE-OS.apk.',
-      bodyEn: 'Tap the download notification or open Downloads and choose DRIVE-OS.apk.',
+      bodyAr: 'اضغط على إشعار اكتمال التنزيل أو افتح مجلد التنزيلات في جهاز Android واختر أحدث ملف DRIVE-OS-v…apk.',
+      bodyEn: 'Tap the download notification or open Downloads and select the newest DRIVE-OS-v…apk file.',
     },
     {
       step: '03',
@@ -391,7 +473,10 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
     },
   ];
 
-  const isBusy = downloadPhase === 'starting' || downloadPhase === 'downloading';
+  const isBusy =
+    downloadPhase === 'starting' ||
+    downloadPhase === 'downloading' ||
+    downloadPhase === 'verifying';
 
   return (
     <div className="space-y-8 pb-16">
@@ -402,8 +487,8 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
             {lang === 'ar'
-              ? 'ملف DRIVE-OS.apk حقيقي وموقّع وجاهز للتثبيت المباشر على شاشات السيارات وأجهزة Android TV مجاناً وبدون تسجيل دخول.'
-              : 'Real signed DRIVE-OS.apk ready for direct installation on Android car displays and Android TV — 100% free, no login.'}
+              ? 'رابط تحميل مرتبط دائماً بأحدث إصدار APK موقّع ومتحقق منه عبر AndroidManifest.xml وSHA-256 مع تعطيل التخزين المؤقت.'
+              : 'Always linked to the latest verified signed APK via release manifest, AndroidManifest.xml parsing, and SHA-256 checks.'}
           </p>
         </div>
 
@@ -451,26 +536,32 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
               {apkStatus?.verified && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-medium text-emerald-200 backdrop-blur-md">
                   <ShieldCheck size={13} />
-                  <span>{lang === 'ar' ? 'APK موقّع وجاهز' : 'Signed APK'}</span>
+                  <span>{lang === 'ar' ? 'APK موقّع ومتحقق' : 'Verified Signed APK'}</span>
                 </span>
               )}
             </div>
 
             <div className="absolute bottom-5 inset-x-5 space-y-2">
               <div className="text-xl font-bold text-white">
-                {lang === 'ar' ? 'نسخة DRIVE OS الكاملة المجانية' : 'DRIVE OS Full Free Release'}
+                {lang === 'ar' ? 'أحدث إصدار منشور من الخادم' : 'Latest Published Release'}
               </div>
               <div className="text-xs text-zinc-300 font-display-num flex flex-wrap items-center gap-2" dir="ltr">
-                <span>DRIVE-OS.apk</span>
+                <span>
+                  {apkStatus?.verified
+                    ? `v${apkStatus.version} (Build ${apkStatus.versionCode})`
+                    : lang === 'ar'
+                      ? 'جارٍ التحقق...'
+                      : 'Checking...'}
+                </span>
                 <span>·</span>
-                <span>v{apkStatus?.version || release.version}</span>
-                <span>·</span>
-                <span>{apkStatus?.sizeLabel || release.fileSizeLabel}</span>
+                <span>{apkStatus?.verified ? apkStatus.sizeLabel : '—'}</span>
               </div>
               <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-300">
                 <span className="inline-flex items-center gap-1">
                   <Smartphone size={13} />
-                  <span dir="ltr">{apkStatus?.minAndroid || 'Android 8.0 (API 26)+'}</span>
+                  <span dir="ltr">
+                    {apkStatus?.verified ? apkStatus.minAndroid : '—'}
+                  </span>
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <Tv size={13} />
@@ -480,19 +571,91 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
             </div>
           </div>
 
-          {/* Direct Download Actions */}
-          <div className="lg:col-span-7 p-6 md:p-8 flex flex-col justify-between gap-6">
+          {/* Direct Download Actions & Live Release Verification */}
+          <div className="lg:col-span-7 p-6 md:p-8 flex flex-col justify-between gap-5">
             <div className="space-y-3">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-xs font-bold text-emerald-200">
                 <CheckCircle2 size={14} />
                 <span>{lang === 'ar' ? 'مجاني بالكامل · بدون حساب أو اشتراك' : '100% Free · No Account Required'}</span>
               </div>
               <h2 className="text-2xl font-bold text-white">
-                {lang === 'ar' ? 'إصدار الاستقرار وGPS الدقيق' : 'Stability & Precision GPS Release'}
+                {apkStatus?.verified
+                  ? lang === 'ar'
+                    ? `الإصدار الحالي: v${apkStatus.version} (Build ${apkStatus.versionCode})`
+                    : `Current Release: v${apkStatus.version} (Build ${apkStatus.versionCode})`
+                  : lang === 'ar'
+                    ? 'التحقق من أحدث إصدار...'
+                    : 'Verifying Latest Release...'}
               </h2>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                {lang === 'ar' ? release.notesAr : release.notesEn}
+                {lang === 'ar'
+                  ? apkStatus?.notesAr || release.notesAr
+                  : apkStatus?.notesEn || release.notesEn}
               </p>
+
+              {/* Live verified release metadata grid */}
+              <div
+                data-testid="release-metadata-grid"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1"
+              >
+                <div className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2.5">
+                  <div className="text-[10.5px] text-zinc-400">
+                    {lang === 'ar' ? 'رقم الإصدار' : 'Version'}
+                  </div>
+                  <div className="font-display-num text-sm font-bold text-white mt-0.5" dir="ltr">
+                    {apkStatus?.verified ? `v${apkStatus.version}` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2.5">
+                  <div className="text-[10.5px] text-zinc-400">
+                    {lang === 'ar' ? 'رقم Build' : 'Build'}
+                  </div>
+                  <div className="font-display-num text-sm font-bold text-white mt-0.5" dir="ltr">
+                    {apkStatus?.verified ? apkStatus.versionCode : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2.5">
+                  <div className="text-[10.5px] text-zinc-400">
+                    {lang === 'ar' ? 'حجم APK' : 'APK Size'}
+                  </div>
+                  <div className="font-display-num text-sm font-bold text-white mt-0.5" dir="ltr">
+                    {apkStatus?.verified ? apkStatus.sizeLabel : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2.5">
+                  <div className="text-[10.5px] text-zinc-400">
+                    {lang === 'ar' ? 'آخر تحديث' : 'Last Updated'}
+                  </div>
+                  <div className="text-[11px] font-semibold text-white mt-0.5 truncate">
+                    {apkStatus?.verified
+                      ? formatReleaseDate(apkStatus.publishedAt || apkStatus.updatedAt, lang)
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Honest warning when the published signed APK binary bundles an older web build */}
+              {hasWebParityMismatch && (
+                <div
+                  data-testid="apk-web-parity-warning"
+                  role="alert"
+                  className="rounded-xl bg-amber-500/12 border border-amber-400/35 p-3.5 flex items-start gap-2.5 text-xs text-amber-100 leading-relaxed"
+                >
+                  <AlertTriangle size={17} className="shrink-0 mt-0.5 text-amber-300" />
+                  <div className="space-y-1">
+                    <div className="font-bold text-amber-200">
+                      {lang === 'ar'
+                        ? 'تنبيه تقني: ملف APK المنشور حالياً أقدم من تحديثات الموقع'
+                        : 'Notice: Published APK binary predates the latest website build'}
+                    </div>
+                    <p className="text-amber-100/90">
+                      {lang === 'ar'
+                        ? `ملف APK الموقّع الحالي (v${apkStatus?.version} · Build ${apkStatus?.versionCode}) يحتوي على حزمة الويب (${webParity?.apkWebBundle}) بينما نسخة الموقع الحالية هي (${webParity?.currentWebBundle}). لبث التحديثات الجديدة داخل APK يجب إعادة بناء الحزمة وتوقيعها بمشروع Android ومفتاح التوقيع الأصلي ثم نشرها عبر أمر npm run release:publish.`
+                        : `The signed APK on disk (v${apkStatus?.version} · Build ${apkStatus?.versionCode}) bundles (${webParity?.apkWebBundle}), while the live website build is (${webParity?.currentWebBundle}). Rebuild and re-sign from the original Android project and keystore, then publish with npm run release:publish.`}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {isEmbeddedApk ? (
@@ -502,13 +665,44 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                   : 'You are already running the installed DRIVE OS APK.'}
               </div>
             ) : isIos ? (
-              <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-5 flex items-start gap-3">
-                <AlertCircle size={20} className="text-amber-300 shrink-0 mt-0.5" />
-                <p className="text-xs text-amber-100 leading-relaxed">
-                  {lang === 'ar'
-                    ? 'تم اكتشاف جهاز iPhone أو iPad. نظام iOS لا يدعم تثبيت ملفات APK الخاصة بنظام Android. افتح هذه الصفحة من شاشة السيارة أو هاتف Android لتحميل التطبيق.'
-                    : 'iOS does not support Android APK installation. Open this page from an Android car screen or phone.'}
-                </p>
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex items-start gap-3">
+                  <AlertCircle size={20} className="text-amber-300 shrink-0 mt-0.5" />
+                  <p className="text-xs text-amber-100 leading-relaxed">
+                    {lang === 'ar'
+                      ? 'تم اكتشاف جهاز iPhone أو iPad (Safari). نظام iOS لا يدعم تثبيت ملفات APK الخاصة بنظام Android. انسخ رابط الإصدار المحدّث أدناه وافتحه من شاشة السيارة أو هاتف Android لتحميل التطبيق.'
+                      : 'Detected iPhone/iPad (Safari). iOS does not install Android APK files. Copy the versioned release link below and open it on your Android car screen or phone.'}
+                  </p>
+                </div>
+                {hasVerifiedRelease && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDirectLink()}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 border border-white/15 text-xs font-semibold text-white"
+                    >
+                      {copiedLink ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
+                      <span>
+                        {copiedLink
+                          ? lang === 'ar'
+                            ? 'تم نسخ الرابط'
+                            : 'Link copied'
+                          : lang === 'ar'
+                            ? `نسخ رابط الإصدار v${apkStatus?.version}`
+                            : `Copy v${apkStatus?.version} link`}
+                      </span>
+                    </button>
+                    <a
+                      href={versionedDirectUrl}
+                      download={versionedFileName}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold underline underline-offset-4"
+                      style={{ color: config.accentColor }}
+                    >
+                      <ExternalLink size={13} />
+                      <span dir="ltr">{versionedFileName}</span>
+                    </a>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -532,9 +726,10 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    disabled={isBusy}
+                    data-testid="primary-download-btn"
+                    disabled={isBusy || checking || !hasVerifiedRelease}
                     onClick={() => void handleDirectDownload()}
-                    className="inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 active:scale-[0.99] disabled:opacity-75 w-full sm:w-auto cursor-pointer"
+                    className="inline-flex items-center justify-center gap-3 px-7 py-4 rounded-2xl text-base font-bold text-white shadow-lg transition-all hover:opacity-95 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed w-full sm:w-auto cursor-pointer"
                     style={{ backgroundColor: config.accentColor }}
                   >
                     {isBusy || checking ? (
@@ -545,19 +740,27 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                     <span>
                       {downloadPhase === 'starting'
                         ? lang === 'ar'
-                          ? 'جارٍ بدء التحميل...'
-                          : 'Starting download...'
+                          ? 'جارٍ التحقق من أحدث إصدار...'
+                          : 'Checking latest release...'
                         : downloadPhase === 'downloading'
                           ? lang === 'ar'
                             ? `جارٍ التحميل... ${progressPct}%`
                             : `Downloading... ${progressPct}%`
-                          : downloadPhase === 'error'
+                          : downloadPhase === 'verifying'
                             ? lang === 'ar'
-                              ? 'إعادة محاولة تحميل DRIVE OS'
-                              : 'Retry DRIVE OS Download'
-                            : lang === 'ar'
-                              ? 'تحميل DRIVE OS'
-                              : 'Download DRIVE OS'}
+                              ? 'جارٍ التحقق من بصمة SHA-256...'
+                              : 'Verifying SHA-256...'
+                            : !hasVerifiedRelease
+                              ? lang === 'ar'
+                                ? 'الإصدار غير متاح حالياً'
+                                : 'Release unavailable'
+                              : downloadPhase === 'error'
+                                ? lang === 'ar'
+                                  ? `إعادة المحاولة (v${apkStatus?.version})`
+                                  : `Retry Download (v${apkStatus?.version})`
+                                : lang === 'ar'
+                                  ? `تحميل DRIVE OS (v${apkStatus?.version} · Build ${apkStatus?.versionCode})`
+                                  : `Download DRIVE OS (v${apkStatus?.version} · Build ${apkStatus?.versionCode})`}
                     </span>
                   </button>
 
@@ -571,13 +774,32 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                       <span>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</span>
                     </button>
                   )}
+
+                  {hasVerifiedRelease && !isBusy && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDirectLink()}
+                      className="inline-flex items-center gap-1.5 px-4 py-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-medium text-zinc-200"
+                    >
+                      {copiedLink ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
+                      <span>
+                        {copiedLink
+                          ? lang === 'ar'
+                            ? 'تم النسخ'
+                            : 'Copied'
+                          : lang === 'ar'
+                            ? 'نسخ رابط الإصدار'
+                            : 'Copy link'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Live Download Progress Bar */}
                 {isBusy && (
                   <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3.5 space-y-2">
                     <div className="flex items-center justify-between text-xs text-zinc-300 font-display-num">
-                      <span>{lang === 'ar' ? 'تقدم تنزيل DRIVE-OS.apk' : 'Downloading DRIVE-OS.apk'}</span>
+                      <span dir="ltr">{versionedFileName}</span>
                       <span dir="ltr">
                         {formatMb(downloadedBytes)}
                         {totalBytes > 0 ? ` / ${formatMb(totalBytes)} (${progressPct}%)` : ''}
@@ -599,6 +821,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                 {downloadPhase === 'completed' && lastSavedFileInfo && (
                   <div
                     role="status"
+                    data-testid="download-complete-banner"
                     className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 p-3.5 flex items-start gap-2.5 text-xs text-emerald-100 leading-relaxed"
                   >
                     <CheckCircle2 size={17} className="shrink-0 mt-0.5 text-emerald-300" />
@@ -627,48 +850,70 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                   </div>
                 )}
 
-                {/* Native Direct Anchor Fallback for Android Chrome / Head-Unit DownloadManager */}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 pt-1">
-                  <span>
-                    {lang === 'ar'
-                      ? 'إذا لم يبدأ الحفظ تلقائياً على شاشة السيارة:'
-                      : 'If auto-save does not start on your head unit:'}
-                  </span>
-                  <a
-                    href={directApkUrl}
-                    download="DRIVE-OS.apk"
-                    className="inline-flex items-center gap-1 font-semibold underline underline-offset-4 hover:opacity-85 transition-opacity"
-                    style={{ color: config.accentColor }}
-                  >
-                    <ExternalLink size={13} />
+                {/* Versioned Direct Anchor Fallback for Android Chrome / Head-Unit DownloadManager */}
+                {hasVerifiedRelease && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 pt-1">
                     <span>
                       {lang === 'ar'
-                        ? 'رابط التحميل المباشر (DRIVE-OS.apk)'
-                        : 'Direct APK Link (DRIVE-OS.apk)'}
+                        ? 'إذا لم يبدأ الحفظ تلقائياً على شاشة السيارة:'
+                        : 'If auto-save does not start on your head unit:'}
                     </span>
-                  </a>
-                </div>
+                    <a
+                      data-testid="direct-versioned-link"
+                      href={versionedDirectUrl}
+                      download={versionedFileName}
+                      className="inline-flex items-center gap-1 font-semibold underline underline-offset-4 hover:opacity-85 transition-opacity"
+                      style={{ color: config.accentColor }}
+                    >
+                      <ExternalLink size={13} />
+                      <span dir="ltr">{versionedFileName}</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
 
-                {apkStatus?.sha256 && (
-                  <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3.5 text-[11px] text-zinc-400 space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{lang === 'ar' ? 'الحزمة:' : 'Package:'}</span>
-                      <span className="font-mono text-zinc-200" dir="ltr">
-                        {apkStatus.packageName} (v{apkStatus.version} · build {apkStatus.versionCode})
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>SHA-256:</span>
-                      <span className="font-mono text-zinc-300 break-all" dir="ltr">
-                        {apkStatus.sha256}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{lang === 'ar' ? 'التوقيع:' : 'Signature:'}</span>
-                      <span className="text-emerald-300 font-medium" dir="ltr">
-                        {apkStatus.signatureScheme}
-                      </span>
-                    </div>
+            {/* Official binary verification details (always displayed across Android/Desktop/iOS) */}
+            {apkStatus?.sha256 && (
+              <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3.5 text-[11px] text-zinc-400 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{lang === 'ar' ? 'ملف التحميل الرسمي:' : 'Release file:'}</span>
+                  <span className="font-mono text-zinc-200 break-all" dir="ltr">
+                    {apkStatus.fileName}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{lang === 'ar' ? 'الحزمة والإصدار:' : 'Package & Version:'}</span>
+                  <span className="font-mono text-zinc-200" dir="ltr">
+                    {apkStatus.packageName} (v{apkStatus.version} · build {apkStatus.versionCode})
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>SHA-256:</span>
+                  <span className="font-mono text-zinc-300 break-all" dir="ltr">
+                    {apkStatus.sha256}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{lang === 'ar' ? 'التوقيع:' : 'Signature:'}</span>
+                  <span className="text-emerald-300 font-medium" dir="ltr">
+                    {apkStatus.signatureScheme}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{lang === 'ar' ? 'توافق النظام:' : 'Compatibility:'}</span>
+                  <span className="font-mono text-zinc-300" dir="ltr">
+                    {apkStatus.minAndroid} → {apkStatus.targetAndroid}
+                  </span>
+                </div>
+                {apkStatus.previousReleases && apkStatus.previousReleases.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/8">
+                    <span>{lang === 'ar' ? 'النسخ الاحتياطية المؤرشفة:' : 'Archived backups:'}</span>
+                    <span className="text-zinc-300">
+                      {lang === 'ar'
+                        ? `${apkStatus.previousReleases.length} إصدار سابق محفوظ احتياطياً (غير افتراضي)`
+                        : `${apkStatus.previousReleases.length} previous version(s) kept as backup`}
+                    </span>
                   </div>
                 )}
               </div>

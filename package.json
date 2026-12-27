@@ -9,7 +9,9 @@
     "start": "node dist-server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "release:publish": "tsx scripts/publish-release.ts",
+    "release:verify": "tsx scripts/publish-release.ts --verify"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

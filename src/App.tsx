@@ -222,6 +222,7 @@ function DriveOsApp() {
     if (v === 'settings') return 'settings';
     if (v === 'themes') return 'themes';
     if (v === 'cars') return 'cars';
+    if (v === 'download' || v === 'guide' || v === 'faq') return v;
     if (
       v === 'cockpit' ||
       params.get('autostart') === '1' ||

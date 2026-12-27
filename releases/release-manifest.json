@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-27T06:15:07.284Z",
+  "current": {
+    "releaseId": "v2.0.1-b9",
+    "fileName": "DRIVE-OS-v2.0.1-b9-220549e2.apk",
+    "latestAliasName": "DRIVE-OS-v2.0.1-b9-220549e2.apk",
+    "version": "2.0.1",
+    "versionCode": 9,
+    "packageName": "com.driveos.launcher",
+    "sizeBytes": 5925182,
+    "sizeLabel": "5.65 MB",
+    "sha256": "220549e22c4aa9f50a4e46c0758f86e1542f3f9054f259f6b8d393691aa29fbe",
+    "minSdkVersion": 21,
+    "targetSdkVersion": 34,
+    "minAndroid": "Android 5.0 (API 21)+",
+    "targetAndroid": "Android 14 (API 34)",
+    "signed": true,
+    "signatureScheme": "APK Signature Scheme v2/v3 + v1",
+    "publishedAt": "2026-12-27T06:15:07.284Z",
+    "apkModifiedAt": "2026-12-27T04:12:50.335Z",
+    "apkWebBundle": "index-BTS9RpY-.js",
+    "apkWebBundleSizeBytes": 700346,
+    "notesAr": "إصدار موقّع مسجّل من الحزمة الفعلية على الخادم (v2.0.1 · Build 9) مع التحقق التلقائي من AndroidManifest.xml وSHA-256.",
+    "notesEn": "Signed release registered from the actual server APK binary (v2.0.1 · Build 9) with automatic AndroidManifest.xml and SHA-256 verification."
+  },
+  "history": []
+}

@@ -11,6 +11,13 @@ import { ALLOWED_RADIO_HOSTS } from './src/data/radioStations.ts';
 import { cleanIcyField, parseIcyMetadataBlock, repairUtf8Mojibake } from './src/utils/radioMeta.ts';
 import { buildWeatherFromOpenMeteo } from './src/utils/weatherLogic.ts';
 import { registerVehicleRoutes } from './server/vehicleRoutes.ts';
+import {
+  ensureReleaseManifestBootstrapped,
+  getReleasePaths,
+  loadReleaseManifest,
+  resolveConfinedArchivePath,
+  resolveLatestReleaseStatus,
+} from './server/releaseManager.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,170 +25,54 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-// Durable APK storage in releases/ (outside .gitignore so deployments & shared previews keep the real APK)
+// Durable APK release registry & immutable versioned archive in releases/
 const RELEASES_DIR = path.resolve(__dirname, 'releases');
-const PRIVATE_DIR = path.resolve(__dirname, 'private');
-const APK_FILE_NAME = 'DRIVE-OS.apk';
-const RELEASES_APK_PATH = path.join(RELEASES_DIR, APK_FILE_NAME);
-const PRIVATE_APK_PATH = path.join(PRIVATE_DIR, APK_FILE_NAME);
-const APK_META = {
-  version: '2.0.1',
-  versionCode: 9,
-  packageName: 'com.driveos.launcher',
-  minAndroid: 'Android 5.0 (API 21)+',
-  targetAndroid: 'Android 14 (API 34)',
-};
+const DIST_DIR = path.resolve(__dirname, 'dist');
 
-function resolveApkPath(): string | null {
-  if (fs.existsSync(RELEASES_APK_PATH)) return RELEASES_APK_PATH;
-  if (fs.existsSync(PRIVATE_APK_PATH)) return PRIVATE_APK_PATH;
-  return null;
+async function getVerifiedReleaseStatus() {
+  return resolveLatestReleaseStatus(RELEASES_DIR, DIST_DIR);
 }
 
-interface ApkVerificationResult {
-  available: boolean;
-  verified: boolean;
-  fileName: string;
-  version: string;
-  versionCode: number;
-  packageName: string;
-  sizeBytes: number;
-  sizeLabel: string;
-  sha256: string;
-  minAndroid: string;
-  targetAndroid: string;
-  signed: boolean;
-  signatureScheme: string;
-  updatedAt: string;
-  downloadUrl: string;
-  directUrl: string;
-  error?: string;
+function setNoStoreHeaders(res: express.Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
 }
 
-let cachedApkKey = '';
-let cachedApkResult: ApkVerificationResult | null = null;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(kb / 1024).toFixed(2)} MB`;
-}
-
-function detectApkSigningBlockV2V3(buffer: Buffer): boolean {
-  const minEocdOffset = Math.max(0, buffer.length - 65557);
-  let eocdOffset = -1;
-  for (let i = buffer.length - 22; i >= minEocdOffset; i--) {
-    if (buffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
+function setApkDownloadHeaders(
+  res: express.Response,
+  meta: {
+    fileName: string;
+    version: string;
+    versionCode: number;
+    sha256: string;
+    sizeBytes: number;
+    immutable: boolean;
+  },
+): void {
+  const safeName = meta.fileName.replace(/["\r\n]/g, '');
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (meta.immutable) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else {
+    setNoStoreHeaders(res);
   }
-  if (eocdOffset === -1 || eocdOffset + 20 > buffer.length) return false;
-  const centralDirOffset = buffer.readUInt32LE(eocdOffset + 16);
-  if (centralDirOffset < 32 || centralDirOffset > buffer.length) return false;
-  const magic = buffer.subarray(centralDirOffset - 16, centralDirOffset).toString('ascii');
-  if (magic !== 'APK Sig Block 42') return false;
-  const sizeFooter = buffer.readBigUInt64LE(centralDirOffset - 24);
-  const blockStart = centralDirOffset - Number(sizeFooter) - 8;
-  if (blockStart < 0 || blockStart + 8 > buffer.length) return false;
-  const sizeHeader = buffer.readBigUInt64LE(blockStart);
-  return sizeHeader === sizeFooter;
-}
-
-async function verifyLocalApk(): Promise<ApkVerificationResult & { resolvedPath: string | null }> {
-  const apkPath = resolveApkPath();
-  if (!apkPath) {
-    return {
-      resolvedPath: null,
-      available: false,
-      verified: false,
-      fileName: APK_FILE_NAME,
-      version: APK_META.version,
-      versionCode: APK_META.versionCode,
-      packageName: APK_META.packageName,
-      sizeBytes: 0,
-      sizeLabel: '0 B',
-      sha256: '',
-      minAndroid: APK_META.minAndroid,
-      targetAndroid: APK_META.targetAndroid,
-      signed: false,
-      signatureScheme: '',
-      updatedAt: '',
-      downloadUrl: '/api/download/apk',
-      directUrl: `/download/${APK_FILE_NAME}`,
-      error: 'APK file not found on server',
-    };
-  }
-
-  const stat = fs.statSync(apkPath);
-  const cacheKey = `${apkPath}:${stat.size}:${stat.mtimeMs}`;
-  if (cachedApkResult && cachedApkKey === cacheKey) {
-    return { ...cachedApkResult, resolvedPath: apkPath };
-  }
-
-  try {
-    const buffer = fs.readFileSync(apkPath);
-    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const zip = await JSZip.loadAsync(buffer);
-    const hasManifest = Boolean(zip.file('AndroidManifest.xml'));
-    const hasDex = Boolean(zip.file('classes.dex'));
-    const hasResources = Boolean(zip.file('resources.arsc'));
-    const hasV2V3Block = detectApkSigningBlockV2V3(buffer);
-    const hasV1Cert = Object.keys(zip.files).some((name) =>
-      /^META-INF\/.+\.(RSA|DSA|EC)$/i.test(name),
-    );
-    const signed = hasV2V3Block || hasV1Cert;
-    const signatureScheme = hasV2V3Block
-      ? 'APK Signature Scheme v2/v3'
-      : hasV1Cert
-        ? 'JAR Signature v1'
-        : '';
-    const verified = hasManifest && hasDex && hasResources && signed && stat.size > 0;
-    const result: ApkVerificationResult = {
-      available: stat.size > 0,
-      verified,
-      fileName: APK_FILE_NAME,
-      version: APK_META.version,
-      versionCode: APK_META.versionCode,
-      packageName: APK_META.packageName,
-      sizeBytes: stat.size,
-      sizeLabel: formatBytes(stat.size),
-      sha256,
-      minAndroid: APK_META.minAndroid,
-      targetAndroid: APK_META.targetAndroid,
-      signed,
-      signatureScheme,
-      updatedAt: stat.mtime.toISOString(),
-      downloadUrl: '/api/download/apk',
-      directUrl: `/download/${APK_FILE_NAME}`,
-      ...(verified ? {} : { error: 'APK integrity or signature check failed' }),
-    };
-    cachedApkKey = cacheKey;
-    cachedApkResult = result;
-    return { ...result, resolvedPath: apkPath };
-  } catch (error) {
-    return {
-      resolvedPath: apkPath,
-      available: false,
-      verified: false,
-      fileName: APK_FILE_NAME,
-      version: APK_META.version,
-      versionCode: APK_META.versionCode,
-      packageName: APK_META.packageName,
-      sizeBytes: stat.size,
-      sizeLabel: formatBytes(stat.size),
-      sha256: '',
-      minAndroid: APK_META.minAndroid,
-      targetAndroid: APK_META.targetAndroid,
-      signed: false,
-      signatureScheme: '',
-      updatedAt: stat.mtime.toISOString(),
-      downloadUrl: '/api/download/apk',
-      directUrl: `/download/${APK_FILE_NAME}`,
-      error: error instanceof Error ? error.message : 'Failed to inspect APK',
-    };
-  }
+  res.setHeader('ETag', `"${meta.sha256}"`);
+  res.setHeader('X-APK-SHA256', meta.sha256);
+  res.setHeader('X-APK-Version', meta.version);
+  res.setHeader('X-APK-Version-Code', String(meta.versionCode));
+  res.setHeader('X-APK-Filename', safeName);
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Content-Disposition, Content-Length, ETag, X-APK-SHA256, X-APK-Version, X-APK-Version-Code, X-APK-Filename',
+  );
 }
 
 function getClientIp(req: express.Request): string {
@@ -437,24 +328,115 @@ async function startServer() {
   // Register unique vehicle accounts, QR pairing, SSE events, and private chunked video routes
   registerVehicleRoutes(app);
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const status = await getVerifiedReleaseStatus();
     res.json({
       ok: true,
       service: 'DRIVE OS API',
-      version: APK_META.version,
+      version: status.version,
+      versionCode: status.versionCode,
       free: true,
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Verified APK metadata endpoint (100% free platform)
-  app.get('/api/apk-status', async (_req, res) => {
-    const { resolvedPath: _ignored, ...status } = await verifyLocalApk();
-    res.setHeader('Cache-Control', 'no-store');
+  // Verified live APK release metadata endpoint (always read from manifest + binary verification, never cached)
+  const sendReleaseStatus: express.RequestHandler = async (_req, res) => {
+    const { resolvedPath: _ignored, ...status } = await getVerifiedReleaseStatus();
+    setNoStoreHeaders(res);
     res.json(status);
-  });
+  };
+  app.get('/api/apk-status', sendReleaseStatus);
+  app.get('/api/release/latest', sendReleaseStatus);
 
-  // FREE DIRECT APK DOWNLOAD — zero login, zero payment, zero ZIP, supports GET + HEAD + Range
+  // Versioned immutable release binary download (filename contains version + build + SHA-256 prefix)
+  const streamVersionedRelease: express.RequestHandler = async (req, res) => {
+    if (req.method !== 'HEAD') {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`apk:${ip}`, 40, 60_000)) {
+        res.status(429).json({
+          error: 'Too many download requests. Please try again in a minute.',
+        });
+        return;
+      }
+    }
+    const requestedFile = String(req.params.fileName || '');
+    const paths = getReleasePaths(RELEASES_DIR);
+    const confined = resolveConfinedArchivePath(paths.archiveDir, requestedFile);
+    if (!confined || !fs.existsSync(confined)) {
+      setNoStoreHeaders(res);
+      res.status(404).json({
+        error: 'Requested release file was not found.',
+      });
+      return;
+    }
+
+    const manifest = loadReleaseManifest(RELEASES_DIR);
+    const matchedEntry =
+      manifest?.current?.fileName === requestedFile
+        ? manifest.current
+        : manifest?.history.find((h) => h.fileName === requestedFile) || null;
+
+    if (!matchedEntry) {
+      setNoStoreHeaders(res);
+      res.status(404).json({
+        error: 'Requested release file is not registered in release-manifest.json.',
+      });
+      return;
+    }
+
+    const stat = fs.statSync(confined);
+    const actualSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(confined))
+      .digest('hex');
+
+    if (stat.size !== matchedEntry.sizeBytes || actualSha !== matchedEntry.sha256) {
+      setNoStoreHeaders(res);
+      res.status(503).json({
+        error: 'Release binary failed SHA-256 integrity verification.',
+      });
+      return;
+    }
+
+    setApkDownloadHeaders(res, {
+      fileName: matchedEntry.fileName,
+      version: matchedEntry.version,
+      versionCode: matchedEntry.versionCode,
+      sha256: actualSha,
+      sizeBytes: stat.size,
+      immutable: true,
+    });
+
+    if (req.method === 'HEAD') {
+      res.setHeader('Content-Length', String(stat.size));
+      res.status(200).end();
+      return;
+    }
+
+    res.sendFile(
+      confined,
+      {
+        acceptRanges: true,
+        dotfiles: 'ignore',
+      },
+      (err) => {
+        if (err && !res.headersSent) {
+          res.status(500).json({ error: 'Failed to stream versioned APK release' });
+        }
+      },
+    );
+  };
+
+  for (const route of [
+    '/api/download/release/:fileName',
+    '/download/releases/:fileName',
+  ]) {
+    app.get(route, streamVersionedRelease);
+    app.head(route, streamVersionedRelease);
+  }
+
+  // Always-latest legacy download routes — strict no-store headers, streams verified current release with versioned filename
   const streamFreeApk: express.RequestHandler = async (req, res) => {
     if (req.method !== 'HEAD') {
       const ip = getClientIp(req);
@@ -465,28 +447,23 @@ async function startServer() {
         return;
       }
     }
-    const status = await verifyLocalApk();
+    const status = await getVerifiedReleaseStatus();
     if (!status.verified || !status.resolvedPath) {
-      res.status(404).json({
-        error: status.error || 'DRIVE-OS.apk is not available right now.',
+      setNoStoreHeaders(res);
+      res.status(503).json({
+        error: status.error || 'Verified latest APK is not available right now.',
       });
       return;
     }
 
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${APK_FILE_NAME}"; filename*=UTF-8''${APK_FILE_NAME}`,
-    );
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    res.setHeader('X-APK-SHA256', status.sha256);
-    res.setHeader('X-APK-Version', status.version);
-    res.setHeader(
-      'Access-Control-Expose-Headers',
-      'Content-Disposition, Content-Length, X-APK-SHA256, X-APK-Version',
-    );
+    setApkDownloadHeaders(res, {
+      fileName: status.fileName,
+      version: status.version,
+      versionCode: status.versionCode,
+      sha256: status.sha256,
+      sizeBytes: status.sizeBytes,
+      immutable: false,
+    });
 
     if (req.method === 'HEAD') {
       res.setHeader('Content-Length', String(status.sizeBytes));
@@ -502,7 +479,7 @@ async function startServer() {
       },
       (err) => {
         if (err && !res.headersSent) {
-          res.status(500).json({ error: 'Failed to stream DRIVE-OS.apk' });
+          res.status(500).json({ error: 'Failed to stream DRIVE OS APK' });
         }
       },
     );
@@ -1028,6 +1005,8 @@ async function startServer() {
     },
   );
 
+  await ensureReleaseManifestBootstrapped(RELEASES_DIR);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1036,11 +1015,22 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(DIST_DIR, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'manifest.webmanifest' || base.endsWith('.json')) {
+            setNoStoreHeaders(res);
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
+      const indexFile = path.join(DIST_DIR, 'index.html');
       if (fs.existsSync(indexFile)) {
+        setNoStoreHeaders(res);
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build missing. Run npm run build.');
@@ -1048,8 +1038,11 @@ async function startServer() {
     });
   }
 
+  const bootStatus = await getVerifiedReleaseStatus();
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DRIVE OS v${APK_META.version} server listening on http://localhost:${PORT}`);
+    console.log(
+      `DRIVE OS server listening on http://localhost:${PORT} (active APK: v${bootStatus.version} build ${bootStatus.versionCode}, verified=${bootStatus.verified})`,
+    );
   });
 }
 

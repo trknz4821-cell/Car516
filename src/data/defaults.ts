@@ -242,15 +242,15 @@ export const DEFAULT_DESIGN_CONFIG: DriveDesignConfig = {
 };
 
 export const DEFAULT_APK_RELEASE: ApkRelease = {
-  id: 'release-2-0-0',
-  version: '2.0.0',
-  releaseDate: '2026-12-25',
+  id: 'release-latest',
+  version: '',
+  releaseDate: '',
   fileSizeLabel: 'جاري التحقق...',
-  minAndroid: 'Android 8.0 (API 26)+ · Android Automotive & Android TV',
+  minAndroid: 'جاري التحقق...',
   apkDownloadUrl: '/api/download/apk',
   notesAr:
-    'إصدار DRIVE-OS.apk v2.0.0: مجاني بالكامل بدون اشتراكات أو دفع أو تسجيل دخول بـ Gmail، محرك تحديد موقع GPS أصلي عالي الدقة يدمج GPS والشبكة مع عرض الدقة بالمتر ورفض المواقع القديمة وتحديث المدينة والطقس ومواقيت الصلاة تلقائياً عند الانتقال، وتحسينات جذرية لمنع التعليق والشاشة الرمادية وتقليل استهلاك البطارية والذاكرة.',
+    'يتم جلب بيانات الإصدار والحجم وتاريخ التحديث والبصمة الرقمية SHA-256 مباشرةً من ملف APK الفعلي الموقّع والمنشور على الخادم.',
   notesEn:
-    'DRIVE-OS.apk v2.0.0: 100% free with zero subscriptions, payments, or Gmail login. Native high-accuracy Android LocationManager GPS + network fusion with meter accuracy display, stale-fix rejection, and automatic city/weather/prayer updates on travel. Major stability overhaul preventing freezes, blank screens, and duplicate network requests.',
-  isBinaryAvailable: true,
+    'Version, build number, release date, file size, and SHA-256 checksum are read directly from the signed APK release published on the server.',
+  isBinaryAvailable: false,
 };

@@ -1135,3 +1135,72 @@ test('smartPrefs handles midnight wrap, weak GPS speed suppression, performance 
   assert.equal(formatLastUpdatedTime(new Date(Date.now() - 12 * 60_000).toISOString(), 'ar'), 'منذ 12 د');
   assert.equal(formatLastUpdatedTime(null, 'ar'), '');
 });
+
+test('releaseManager parses real binary AndroidManifest.xml, enforces versioned immutable naming, rejects corrupt APKs, and verifies SHA-256', async () => {
+  const fs = await import('fs');
+  const os = await import('os');
+  const path = await import('path');
+  const crypto = await import('crypto');
+  const {
+    buildVersionedApkFileName,
+    inspectApkFile,
+    isSafeVersionedApkFileName,
+    publishApkRelease,
+    resolveConfinedArchivePath,
+    resolveLatestReleaseStatus,
+  } = await import('../../server/releaseManager');
+
+  // Versioned naming & path traversal protection
+  const sampleName = buildVersionedApkFileName('2.0.1', 9, '220549e22c4aa9f50a4e46c0758f86e1542f3f9054f259f6b8d393691aa29fbe');
+  assert.equal(sampleName, 'DRIVE-OS-v2.0.1-b9-220549e2.apk');
+  assert.equal(isSafeVersionedApkFileName(sampleName), true);
+  assert.equal(isSafeVersionedApkFileName('../DRIVE-OS-v2.0.1-b9-220549e2.apk'), false);
+  assert.equal(isSafeVersionedApkFileName('DRIVE-OS.apk'), false);
+  assert.equal(resolveConfinedArchivePath('/tmp/archive', '../../etc/passwd'), null);
+  assert.ok(resolveConfinedArchivePath('/tmp/archive', sampleName));
+
+  // Real binary inspection of releases/DRIVE-OS.apk
+  const realApkPath = path.resolve('releases/DRIVE-OS.apk');
+  const expectedSha = crypto.createHash('sha256').update(fs.readFileSync(realApkPath)).digest('hex');
+  const inspected = await inspectApkFile(realApkPath);
+  assert.equal(inspected.verified, true);
+  assert.equal(inspected.manifest?.packageName, 'com.driveos.launcher');
+  assert.equal(inspected.manifest?.versionName, '2.0.1');
+  assert.equal(inspected.manifest?.versionCode, 9);
+  assert.equal(inspected.manifest?.minSdkVersion, 21);
+  assert.equal(inspected.manifest?.targetSdkVersion, 34);
+  assert.equal(inspected.signed, true);
+  assert.equal(inspected.sha256, expectedSha);
+
+  // Isolated publish, corrupt-file rejection, backup integrity, and tamper detection
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'driveos-rel-test-'));
+  try {
+    const fakeApk = path.join(tmpDir, 'fake.apk');
+    fs.writeFileSync(fakeApk, 'not a real apk archive');
+    const badRes = await publishApkRelease({ sourceApkPath: fakeApk, releasesDir: tmpDir });
+    assert.equal(badRes.ok, false);
+
+    const goodRes = await publishApkRelease({ sourceApkPath: realApkPath, releasesDir: tmpDir });
+    assert.equal(goodRes.ok, true);
+    if (!goodRes.ok) return;
+    assert.equal(goodRes.entry.fileName, sampleName);
+    assert.equal(goodRes.entry.sha256, expectedSha);
+
+    const statusOk = await resolveLatestReleaseStatus(tmpDir, path.resolve('dist'));
+    assert.equal(statusOk.verified, true);
+    assert.equal(statusOk.sha256, expectedSha);
+    assert.equal(statusOk.downloadUrl, `/api/download/release/${sampleName}`);
+    // Real APK currently bundles an older web JS file than dist/
+    assert.equal(statusOk.webBuildParity.matches, false);
+
+    // Tampering with archived binary must fail verification (never silently serve bad bytes!)
+    const archivedPath = path.join(tmpDir, 'archive', sampleName);
+    fs.writeFileSync(archivedPath, Buffer.concat([fs.readFileSync(archivedPath), Buffer.from([0x00])]));
+    const statusTampered = await resolveLatestReleaseStatus(tmpDir, path.resolve('dist'));
+    assert.equal(statusTampered.verified, false);
+    assert.equal(statusTampered.resolvedPath, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

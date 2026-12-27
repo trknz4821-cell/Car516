@@ -9,8 +9,11 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const PRIVATE_DATA_DIR = path.join(ROOT_DIR, 'private');
 export const DB_FILE_PATH = path.join(PRIVATE_DATA_DIR, 'driveos-db.json');
+export const BACKUPS_DIR = path.join(PRIVATE_DATA_DIR, 'backups');
+export const LATEST_BACKUP_PATH = path.join(BACKUPS_DIR, 'driveos-db.latest.json');
 export const VIDEOS_BASE_DIR = path.join(PRIVATE_DATA_DIR, 'vehicle-videos');
 export const TEMP_UPLOADS_DIR = path.join(PRIVATE_DATA_DIR, 'tmp-uploads');
+const MAX_ROLLING_BACKUPS = 5;
 
 export const MAX_VIDEO_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB per upload (bounded by real disk)
 export const CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MB chunk for resilient resumable uploads
@@ -167,6 +170,7 @@ const SCRYPT_KEYLEN = 64;
 
 function ensureDirectories() {
   fs.mkdirSync(PRIVATE_DATA_DIR, { recursive: true });
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
   fs.mkdirSync(VIDEOS_BASE_DIR, { recursive: true });
   fs.mkdirSync(TEMP_UPLOADS_DIR, { recursive: true });
 }
@@ -399,6 +403,123 @@ export function createEmptyDb(): DriveOsDatabase {
   };
 }
 
+export function normalizeDatabaseObject(parsed: unknown): DriveOsDatabase | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const p = parsed as Partial<DriveOsDatabase>;
+  return {
+    ...createEmptyDb(),
+    ...p,
+    schemaVersion: typeof p.schemaVersion === 'number' && p.schemaVersion >= 1 ? p.schemaVersion : 1,
+    vehicles: p.vehicles && typeof p.vehicles === 'object' ? p.vehicles : {},
+    usernameIndex: p.usernameIndex && typeof p.usernameIndex === 'object' ? p.usernameIndex : {},
+    devices: p.devices && typeof p.devices === 'object' ? p.devices : {},
+    sessions: p.sessions && typeof p.sessions === 'object' ? p.sessions : {},
+    pairingCodes: p.pairingCodes && typeof p.pairingCodes === 'object' ? p.pairingCodes : {},
+    pendingApprovals:
+      p.pendingApprovals && typeof p.pendingApprovals === 'object' ? p.pendingApprovals : {},
+    videos: p.videos && typeof p.videos === 'object' ? p.videos : {},
+    uploads: p.uploads && typeof p.uploads === 'object' ? p.uploads : {},
+    auditLogs: Array.isArray(p.auditLogs) ? p.auditLogs : [],
+  };
+}
+
+export function loadDatabaseWithBackupRecovery(
+  dbPath: string,
+  backupDir: string,
+): { db: DriveOsDatabase; recoveredFromBackup: boolean; corruptPreservedPath: string | null } {
+  const latestBackupPath = path.join(backupDir, 'driveos-db.latest.json');
+  let corruptPreservedPath: string | null = null;
+
+  if (fs.existsSync(dbPath)) {
+    try {
+      const raw = fs.readFileSync(dbPath, 'utf8');
+      const normalized = normalizeDatabaseObject(JSON.parse(raw));
+      if (normalized) {
+        return { db: normalized, recoveredFromBackup: false, corruptPreservedPath: null };
+      }
+      throw new Error('Database JSON root is not a valid object');
+    } catch (error) {
+      // Preserve corrupt DB file for forensics instead of silently deleting/overwriting user data
+      try {
+        fs.mkdirSync(backupDir, { recursive: true });
+        corruptPreservedPath = path.join(
+          backupDir,
+          `driveos-db.corrupt-${Date.now()}.json`,
+        );
+        fs.copyFileSync(dbPath, corruptPreservedPath);
+      } catch {
+        corruptPreservedPath = null;
+      }
+      console.error('[vehicleStore] Primary DB corrupted; attempting backup restore:', error);
+    }
+  }
+
+  if (fs.existsSync(latestBackupPath)) {
+    try {
+      const rawBackup = fs.readFileSync(latestBackupPath, 'utf8');
+      const normalizedBackup = normalizeDatabaseObject(JSON.parse(rawBackup));
+      if (normalizedBackup) {
+        const tmpRestore = `${dbPath}.${process.pid}.${Date.now()}.restore.tmp`;
+        fs.writeFileSync(tmpRestore, JSON.stringify(normalizedBackup, null, 2), { mode: 0o600 });
+        fs.renameSync(tmpRestore, dbPath);
+        return { db: normalizedBackup, recoveredFromBackup: true, corruptPreservedPath };
+      }
+    } catch (backupErr) {
+      console.error('[vehicleStore] Latest backup restore failed:', backupErr);
+    }
+  }
+
+  return { db: createEmptyDb(), recoveredFromBackup: false, corruptPreservedPath };
+}
+
+export function writeDatabaseAtomicWithBackup(
+  dbPath: string,
+  backupDir: string,
+  db: DriveOsDatabase,
+): { backupPath: string } {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const serialized = JSON.stringify(db, null, 2);
+  // Sanity check that serialized output parses back cleanly before touching disk
+  if (!normalizeDatabaseObject(JSON.parse(serialized))) {
+    throw new Error('Refusing to persist invalid database structure');
+  }
+
+  const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, serialized, { mode: 0o600 });
+  fs.renameSync(tmpPath, dbPath);
+
+  const latestBackupPath = path.join(backupDir, 'driveos-db.latest.json');
+  const tmpBackupPath = `${latestBackupPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpBackupPath, serialized, { mode: 0o600 });
+  fs.renameSync(tmpBackupPath, latestBackupPath);
+
+  // Maintain up to MAX_ROLLING_BACKUPS dated snapshots (one per UTC day)
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const dailyBackupPath = path.join(backupDir, `driveos-db.${dayKey}.json`);
+  if (!fs.existsSync(dailyBackupPath)) {
+    const tmpDaily = `${dailyBackupPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpDaily, serialized, { mode: 0o600 });
+    fs.renameSync(tmpDaily, dailyBackupPath);
+
+    const dailyFiles = fs
+      .readdirSync(backupDir)
+      .filter((f) => /^driveos-db\.\d{4}-\d{2}-\d{2}\.json$/.test(f))
+      .sort()
+      .reverse();
+    for (const stale of dailyFiles.slice(MAX_ROLLING_BACKUPS)) {
+      try {
+        fs.unlinkSync(path.join(backupDir, stale));
+      } catch {
+        // ignore stale backup cleanup error
+      }
+    }
+  }
+
+  return { backupPath: latestBackupPath };
+}
+
 class VehicleDatabaseStore {
   private db: DriveOsDatabase = createEmptyDb();
   private loaded = false;
@@ -406,37 +527,26 @@ class VehicleDatabaseStore {
   load(): DriveOsDatabase {
     ensureDirectories();
     if (this.loaded) return this.db;
-    try {
-      if (fs.existsSync(DB_FILE_PATH)) {
-        const raw = fs.readFileSync(DB_FILE_PATH, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<DriveOsDatabase>;
-        if (parsed && typeof parsed === 'object') {
-          this.db = {
-            ...createEmptyDb(),
-            ...parsed,
-            vehicles: parsed.vehicles && typeof parsed.vehicles === 'object' ? parsed.vehicles : {},
-            usernameIndex:
-              parsed.usernameIndex && typeof parsed.usernameIndex === 'object' ? parsed.usernameIndex : {},
-            devices: parsed.devices && typeof parsed.devices === 'object' ? parsed.devices : {},
-            sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
-            pairingCodes:
-              parsed.pairingCodes && typeof parsed.pairingCodes === 'object' ? parsed.pairingCodes : {},
-            pendingApprovals:
-              parsed.pendingApprovals && typeof parsed.pendingApprovals === 'object'
-                ? parsed.pendingApprovals
-                : {},
-            videos: parsed.videos && typeof parsed.videos === 'object' ? parsed.videos : {},
-            uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
-            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-          };
-        }
-      }
-    } catch (error) {
-      console.error('[vehicleStore] Failed to load DB, starting fresh:', error);
-      this.db = createEmptyDb();
+    const { db, recoveredFromBackup, corruptPreservedPath } = loadDatabaseWithBackupRecovery(
+      DB_FILE_PATH,
+      BACKUPS_DIR,
+    );
+    this.db = db;
+    if (recoveredFromBackup) {
+      console.warn(
+        `[vehicleStore] Recovered database from backup${corruptPreservedPath ? ` (corrupt copy saved to ${corruptPreservedPath})` : ''}.`,
+      );
     }
     this.loaded = true;
     this.pruneExpired();
+    // Ensure a fresh backup snapshot exists right after loading a valid populated database
+    if (Object.keys(this.db.vehicles).length > 0 && !fs.existsSync(LATEST_BACKUP_PATH)) {
+      try {
+        writeDatabaseAtomicWithBackup(DB_FILE_PATH, BACKUPS_DIR, this.db);
+      } catch {
+        // non-fatal
+      }
+    }
     return this.db;
   }
 
@@ -447,10 +557,7 @@ class VehicleDatabaseStore {
 
   save(): void {
     ensureDirectories();
-    const tmpPath = `${DB_FILE_PATH}.${process.pid}.${Date.now()}.tmp`;
-    const serialized = JSON.stringify(this.db, null, 2);
-    fs.writeFileSync(tmpPath, serialized, { mode: 0o600 });
-    fs.renameSync(tmpPath, DB_FILE_PATH);
+    writeDatabaseAtomicWithBackup(DB_FILE_PATH, BACKUPS_DIR, this.db);
   }
 
   audit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): void {

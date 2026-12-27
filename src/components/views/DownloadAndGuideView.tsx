@@ -693,6 +693,7 @@ export const DownloadAndGuideView: React.FC<DownloadAndGuideViewProps> = ({
                       </span>
                     </button>
                     <a
+                      data-testid="direct-versioned-link"
                       href={versionedDirectUrl}
                       download={versionedFileName}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold underline underline-offset-4"

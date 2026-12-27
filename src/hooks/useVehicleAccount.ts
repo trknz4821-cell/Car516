@@ -246,12 +246,13 @@ export function useVehicleAccount(): UseVehicleAccountResult {
     try {
       const { ok, data } = await apiJson<{
         ok: boolean;
-        role: 'vehicle' | 'phone';
-        currentDeviceId: string;
-        vehicle: VehicleAccountPublic;
-        pendingApprovals: PendingPairingPrompt[];
-      }>('/api/vehicle/me');
-      if (!ok || !data.ok) {
+        authenticated?: boolean;
+        role?: 'vehicle' | 'phone';
+        currentDeviceId?: string;
+        vehicle?: VehicleAccountPublic;
+        pendingApprovals?: PendingPairingPrompt[];
+      }>('/api/vehicle/session-status');
+      if (!ok || !data.ok || !data.authenticated || !data.role || !data.currentDeviceId || !data.vehicle) {
         return false;
       }
       setRole(data.role);

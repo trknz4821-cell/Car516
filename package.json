@@ -11,7 +11,9 @@
     "clean": "rm -rf dist dist-server.js",
     "lint": "tsc --noEmit",
     "release:publish": "tsx scripts/publish-release.ts",
-    "release:verify": "tsx scripts/publish-release.ts --verify"
+    "release:verify": "tsx scripts/publish-release.ts --verify",
+    "android:sync": "tsx scripts/sync-android.ts",
+    "android:build-sync": "tsx scripts/sync-android.ts --build"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

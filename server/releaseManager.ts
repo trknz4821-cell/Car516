@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -36,6 +37,7 @@ export interface ReleaseEntry {
   targetAndroid: string;
   signed: boolean;
   signatureScheme: string;
+  signerCertSha256: string | null;
   publishedAt: string;
   apkModifiedAt: string;
   apkWebBundle: string | null;
@@ -62,6 +64,7 @@ export interface VerifiedApkInspection {
   sha256: string;
   signed: boolean;
   signatureScheme: string;
+  signerCertSha256: string | null;
   minAndroid: string;
   targetAndroid: string;
   apkModifiedAt: string;
@@ -197,6 +200,22 @@ export function detectApkSigningBlockV2V3(buffer: Buffer): boolean {
   if (blockStart < 0 || blockStart + 8 > buffer.length) return false;
   const sizeHeader = buffer.readBigUInt64LE(blockStart);
   return sizeHeader === sizeFooter;
+}
+
+export function extractSignerCertSha256FromPkcs7(derBytes: Buffer): string | null {
+  try {
+    const pemOut = execFileSync('openssl', ['pkcs7', '-inform', 'DER', '-print_certs'], {
+      input: derBytes,
+      timeout: 5000,
+    });
+    const derCert = execFileSync('openssl', ['x509', '-outform', 'DER'], {
+      input: pemOut,
+      timeout: 5000,
+    });
+    return crypto.createHash('sha256').update(derCert).digest('hex');
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -372,6 +391,7 @@ export async function inspectApkFile(filePath: string): Promise<VerifiedApkInspe
       sha256: '',
       signed: false,
       signatureScheme: '',
+      signerCertSha256: null,
       minAndroid: 'Unknown',
       targetAndroid: 'Unknown',
       apkModifiedAt: '',
@@ -397,6 +417,7 @@ export async function inspectApkFile(filePath: string): Promise<VerifiedApkInspe
       sha256: '',
       signed: false,
       signatureScheme: '',
+      signerCertSha256: null,
       minAndroid: 'Unknown',
       targetAndroid: 'Unknown',
       apkModifiedAt: stat.mtime.toISOString(),
@@ -418,9 +439,18 @@ export async function inspectApkFile(filePath: string): Promise<VerifiedApkInspe
     const hasDex = Boolean(zip.file('classes.dex'));
     const hasResources = Boolean(zip.file('resources.arsc'));
     const hasV2V3Block = detectApkSigningBlockV2V3(buffer);
-    const hasV1Cert = Object.keys(zip.files).some((name) =>
+    const v1CertName = Object.keys(zip.files).find((name) =>
       /^META-INF\/.+\.(RSA|DSA|EC)$/i.test(name),
     );
+    const hasV1Cert = Boolean(v1CertName);
+    let signerCertSha256: string | null = null;
+    if (v1CertName) {
+      const certEntry = zip.file(v1CertName);
+      if (certEntry) {
+        const certDer = await certEntry.async('nodebuffer');
+        signerCertSha256 = extractSignerCertSha256FromPkcs7(certDer);
+      }
+    }
     const signed = hasV2V3Block || hasV1Cert;
     const signatureScheme = hasV2V3Block
       ? hasV1Cert
@@ -475,6 +505,7 @@ export async function inspectApkFile(filePath: string): Promise<VerifiedApkInspe
       sha256,
       signed,
       signatureScheme,
+      signerCertSha256,
       minAndroid: formatApiLevelLabel(manifest?.minSdkVersion ?? null, false),
       targetAndroid: formatApiLevelLabel(manifest?.targetSdkVersion ?? null, true),
       apkModifiedAt: stat.mtime.toISOString(),
@@ -497,6 +528,7 @@ export async function inspectApkFile(filePath: string): Promise<VerifiedApkInspe
       sha256: '',
       signed: false,
       signatureScheme: '',
+      signerCertSha256: null,
       minAndroid: 'Unknown',
       targetAndroid: 'Unknown',
       apkModifiedAt: stat.mtime.toISOString(),
@@ -556,6 +588,7 @@ export async function publishApkRelease(options: {
   notesAr?: string;
   notesEn?: string;
   allowDowngrade?: boolean;
+  allowNewSigner?: boolean;
   updateLegacyCopy?: boolean;
 }): Promise<{ ok: true; entry: ReleaseEntry; manifest: ReleaseManifest } | { ok: false; error: string }> {
   const inspection = await inspectApkFile(options.sourceApkPath);
@@ -574,15 +607,36 @@ export async function publishApkRelease(options: {
     history: [],
   };
 
-  if (
-    existing.current &&
-    !options.allowDowngrade &&
-    inspection.manifest.versionCode < existing.current.versionCode
-  ) {
-    return {
-      ok: false,
-      error: `Refused downgrade: candidate build ${inspection.manifest.versionCode} is older than active build ${existing.current.versionCode}.`,
-    };
+  if (existing.current) {
+    if (
+      existing.current.packageName &&
+      inspection.manifest.packageName !== existing.current.packageName
+    ) {
+      return {
+        ok: false,
+        error: `Refused package mismatch: candidate package "${inspection.manifest.packageName}" does not match "${existing.current.packageName}".`,
+      };
+    }
+    if (
+      !options.allowDowngrade &&
+      inspection.manifest.versionCode < existing.current.versionCode
+    ) {
+      return {
+        ok: false,
+        error: `Refused downgrade: candidate build ${inspection.manifest.versionCode} is older than active build ${existing.current.versionCode}.`,
+      };
+    }
+    if (
+      !options.allowNewSigner &&
+      existing.current.signerCertSha256 &&
+      inspection.signerCertSha256 &&
+      inspection.signerCertSha256 !== existing.current.signerCertSha256
+    ) {
+      return {
+        ok: false,
+        error: `Refused signing key mismatch: candidate cert SHA-256 (${inspection.signerCertSha256}) does not match original release cert (${existing.current.signerCertSha256}). Installing it would fail over v${existing.current.version} (INSTALL_FAILED_UPDATE_INCOMPATIBLE).`,
+      };
+    }
   }
 
   const versionedName = buildVersionedApkFileName(
@@ -635,6 +689,7 @@ export async function publishApkRelease(options: {
     targetAndroid: inspection.targetAndroid,
     signed: inspection.signed,
     signatureScheme: inspection.signatureScheme,
+    signerCertSha256: inspection.signerCertSha256,
     publishedAt:
       existing.current?.sha256 === inspection.sha256
         ? existing.current.publishedAt

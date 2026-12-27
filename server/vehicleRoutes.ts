@@ -548,6 +548,42 @@ export function registerVehicleRoutes(app: express.Express): void {
   });
 
   // ==================== 3. SESSION INFO, SETTINGS, PASSWORD, LOGOUT ====================
+  // Public session probe returning 200 { authenticated: false } so unauthenticated pages do not trigger browser 401 console errors
+  app.get('/api/vehicle/session-status', (req, res) => {
+    const ctx = authenticateRequest(req);
+    if (!ctx) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, authenticated: false });
+      return;
+    }
+    const pendingApprovals =
+      ctx.session.role === 'vehicle'
+        ? Object.values(vehicleStore.data.pendingApprovals)
+            .filter(
+              (p) =>
+                p.vehicleId === ctx.vehicle.vehicleId &&
+                p.status === 'pending' &&
+                p.expiresAtMs > Date.now(),
+            )
+            .map((p) => ({
+              requestId: p.requestId,
+              phoneLabel: p.phoneLabel,
+              userAgentSummary: p.userAgentSummary,
+              createdAt: new Date(p.createdAtMs).toISOString(),
+              expiresAt: new Date(p.expiresAtMs).toISOString(),
+            }))
+        : [];
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: ctx.session.role,
+      currentDeviceId: ctx.device.deviceId,
+      vehicle: serializeVehiclePublic(ctx.vehicle),
+      pendingApprovals,
+    });
+  });
+
   app.get('/api/vehicle/me', (req, res) => {
     const ctx = requireAuth(req, res);
     if (!ctx) return;

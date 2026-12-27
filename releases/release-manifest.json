@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-27T06:15:07.284Z",
+  "updatedAt": "2026-12-27T08:11:03.942Z",
   "current": {
     "releaseId": "v2.0.1-b9",
     "fileName": "DRIVE-OS-v2.0.1-b9-220549e2.apk",
@@ -17,12 +17,11 @@
     "targetAndroid": "Android 14 (API 34)",
     "signed": true,
     "signatureScheme": "APK Signature Scheme v2/v3 + v1",
+    "signerCertSha256": "d026b06835b929d4f0a5e40a30fec1b476eb1292c9ee6f3ed1d1788dab77d58d",
     "publishedAt": "2026-12-27T06:15:07.284Z",
     "apkModifiedAt": "2026-12-27T04:12:50.335Z",
     "apkWebBundle": "index-BTS9RpY-.js",
-    "apkWebBundleSizeBytes": 700346,
-    "notesAr": "إصدار موقّع مسجّل من الحزمة الفعلية على الخادم (v2.0.1 · Build 9) مع التحقق التلقائي من AndroidManifest.xml وSHA-256.",
-    "notesEn": "Signed release registered from the actual server APK binary (v2.0.1 · Build 9) with automatic AndroidManifest.xml and SHA-256 verification."
+    "apkWebBundleSizeBytes": 700346
   },
   "history": []
 }

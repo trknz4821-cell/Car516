@@ -1,0 +1,138 @@
+name: Build DRIVE OS v2.1.0 Android Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_note_ar:
+        description: "Arabic release note (optional)"
+        required: false
+        default: "إصدار DRIVE OS v2.1.0 (Build 10) المحدّث بالكامل والموقّع بالمفتاح الأصلي."
+      release_note_en:
+        description: "English release note (optional)"
+        required: false
+        default: "Full DRIVE OS v2.1.0 (Build 10) release signed with the original certificate."
+
+env:
+  EXPECTED_PACKAGE: "com.driveos.launcher"
+  EXPECTED_VERSION_NAME: "2.1.0"
+  EXPECTED_VERSION_CODE: "10"
+  # SHA-256 fingerprint of the original v2.0.1 (Build 9) signing certificate (META-INF/DRIVEOS.RSA)
+  EXPECTED_CERT_SHA256: "d026b06835b929d4f0a5e40a30fec1b476eb1292c9ee6f3ed1d1788dab77d58d"
+
+jobs:
+  build-and-verify-release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Install dependencies and sync latest web bundle into Android assets
+        run: |
+          npm install
+          npm run android:sync -- --build
+
+      - name: Decode ORIGINAL signing keystore from GitHub Secrets (refuses generating a new key)
+        env:
+          KEYSTORE_B64: ${{ secrets.DRIVEOS_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.DRIVEOS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.DRIVEOS_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.DRIVEOS_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "ERROR: Original signing keystore secrets are missing."
+            echo "Required GitHub Secrets:"
+            echo "  - DRIVEOS_KEYSTORE_BASE64"
+            echo "  - DRIVEOS_KEYSTORE_PASSWORD"
+            echo "  - DRIVEOS_KEY_ALIAS"
+            echo "  - DRIVEOS_KEY_PASSWORD"
+            echo "Expected certificate SHA-256: $EXPECTED_CERT_SHA256"
+            echo "Refusing to generate a new keystore to protect seamless upgrades over v2.0.1."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/driveos-release.jks
+
+      - name: Build signed Release APK
+        env:
+          DRIVEOS_KEYSTORE_PATH: /tmp/driveos-release.jks
+          DRIVEOS_KEYSTORE_PASSWORD: ${{ secrets.DRIVEOS_KEYSTORE_PASSWORD }}
+          DRIVEOS_KEY_ALIAS: ${{ secrets.DRIVEOS_KEY_ALIAS }}
+          DRIVEOS_KEY_PASSWORD: ${{ secrets.DRIVEOS_KEY_PASSWORD }}
+        run: |
+          cd android
+          gradle :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature, original certificate SHA-256, package, version, and web parity
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+
+          # 1. Cryptographic signature + certificate fingerprint match against v2.0.1
+          CERT_OUT=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK")
+          echo "$CERT_OUT"
+          ACTUAL_CERT=$(echo "$CERT_OUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' | tr -d '[:space:]')
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "ERROR: Signing certificate mismatch!"
+            echo "  Expected (v2.0.1): $EXPECTED_CERT_SHA256"
+            echo "  Actual:            $ACTUAL_CERT"
+            echo "Refusing release so v2.0.1 users do not hit INSTALL_FAILED_UPDATE_INCOMPATIBLE."
+            exit 1
+          fi
+
+          # 2. Manifest verification: exact package name, versionCode=10, versionName=2.1.0
+          BADGING=$("$BUILD_TOOLS/aapt" dump badging "$APK" | grep "^package:")
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "name='$EXPECTED_PACKAGE'"
+          echo "$BADGING" | grep -q "versionCode='$EXPECTED_VERSION_CODE'"
+          echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'"
+
+          # 3. Verify latest dist/ web bundle is ACTUALLY inside the compiled APK
+          DIST_JS=$(ls dist/assets/index-*.js | head -n 1 | xargs basename)
+          unzip -l "$APK" | grep -q "assets/www/assets/$DIST_JS"
+          echo "Web bundle parity VERIFIED inside APK: $DIST_JS"
+
+          # 4. Run repository publisher to validate, archive backup of v2.0.1, update manifest, compute SHA-256
+          npm run release:publish -- "$APK" \
+            --notes-ar "${{ github.event.inputs.release_note_ar }}" \
+            --notes-en "${{ github.event.inputs.release_note_en }}"
+
+          # 5. Confirm publisher reports webBuildParity.matches == true
+          npm run release:verify > releases/verify-report.json
+          cat releases/verify-report.json
+          node -e 'const r = require("./releases/verify-report.json"); if (!r.verified || r.webBuildParity.matches !== true) process.exit(1);'
+
+          mkdir -p out-artifacts
+          cp releases/archive/DRIVE-OS-v*.apk out-artifacts/
+          cp releases/release-manifest.json out-artifacts/
+          cp releases/verify-report.json out-artifacts/
+          sha256sum "$APK" > out-artifacts/SHA256SUMS.txt
+          cat out-artifacts/SHA256SUMS.txt
+
+      - name: Upload verified v2.1.0 Release APK and manifest artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DRIVE-OS-v2.1.0-b10-verified
+          path: out-artifacts/
+
+      - name: Always wipe temporary keystore
+        if: always()
+        run: rm -f /tmp/driveos-release.jks

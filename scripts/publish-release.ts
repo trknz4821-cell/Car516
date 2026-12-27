@@ -16,6 +16,7 @@ async function main() {
   const args = process.argv.slice(2);
   const modeVerifyOnly = args.includes('--verify');
   const allowDowngrade = args.includes('--allow-downgrade');
+  const allowNewSigner = args.includes('--allow-new-signer');
   const notesArIdx = args.indexOf('--notes-ar');
   const notesEnIdx = args.indexOf('--notes-en');
   const notesAr = notesArIdx >= 0 ? args[notesArIdx + 1] : undefined;
@@ -49,6 +50,7 @@ async function main() {
     sourceApkPath,
     releasesDir: RELEASES_DIR,
     allowDowngrade,
+    allowNewSigner,
     updateLegacyCopy: true,
     notesAr,
     notesEn,
@@ -67,6 +69,7 @@ async function main() {
   console.log(`  Size: ${result.entry.sizeLabel} (${result.entry.sizeBytes} bytes)`);
   console.log(`  SHA-256: ${result.entry.sha256}`);
   console.log(`  Signature: ${result.entry.signatureScheme}`);
+  console.log(`  Signer Cert SHA-256: ${result.entry.signerCertSha256 || 'UNKNOWN'}`);
   console.log(`  Web bundle parity: ${status.webBuildParity.matches === true ? 'MATCH' : status.webBuildParity.matches === false ? `MISMATCH (APK=${status.webBuildParity.apkWebBundle}, Web=${status.webBuildParity.currentWebBundle})` : 'UNKNOWN'}`);
 }
 

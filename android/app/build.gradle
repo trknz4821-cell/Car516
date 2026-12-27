@@ -1,0 +1,97 @@
+import java.util.Properties
+
+plugins {
+    id 'com.android.application'
+}
+
+// Load signing credentials securely from android/keystore.properties or environment variables.
+// NEVER commit real passwords or keystores to git.
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def resolveSigningProp = { String propKey, String envKey ->
+    def envVal = System.getenv(envKey)
+    if (envVal != null && !envVal.trim().isEmpty()) return envVal.trim()
+    def fileVal = keystoreProps.getProperty(propKey)
+    if (fileVal != null && !fileVal.trim().isEmpty()) return fileVal.trim()
+    return null
+}
+
+def ksPath = resolveSigningProp("storeFile", "DRIVEOS_KEYSTORE_PATH")
+def ksPassword = resolveSigningProp("storePassword", "DRIVEOS_KEYSTORE_PASSWORD")
+def ksAlias = resolveSigningProp("keyAlias", "DRIVEOS_KEY_ALIAS")
+def ksKeyPassword = resolveSigningProp("keyPassword", "DRIVEOS_KEY_PASSWORD")
+def hasReleaseSigning = ksPath != null && file(ksPath).exists() && ksPassword != null && ksAlias != null && ksKeyPassword != null
+
+android {
+    namespace 'com.driveos.launcher'
+    compileSdk 34
+
+    defaultConfig {
+        // Must stay EXACTLY com.driveos.launcher to update existing installations without losing data
+        applicationId "com.driveos.launcher"
+        minSdk 21
+        targetSdk 34
+        // Strictly higher than existing published APK (v2.0.1 / build 9)
+        versionCode 10
+        versionName "2.1.0"
+
+        vectorDrawables {
+            useSupportLibrary true
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(ksPath)
+                storePassword ksPassword
+                keyAlias ksAlias
+                keyPassword ksKeyPassword
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Release builds refuse to fall back to debug signing silently.
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        // Keep web bundle assets uncompressed/clean for WebViewAssetLoader performance
+        noCompress 'js', 'css', 'html', 'webmanifest', 'mp3', 'wav', 'json'
+    }
+
+    packagingOptions {
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.webkit:webkit:1.11.0'
+    implementation 'androidx.core:core:1.13.1'
+}

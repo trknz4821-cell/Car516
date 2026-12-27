@@ -1170,9 +1170,10 @@ test('releaseManager parses real binary AndroidManifest.xml, enforces versioned 
   assert.equal(inspected.manifest?.minSdkVersion, 21);
   assert.equal(inspected.manifest?.targetSdkVersion, 34);
   assert.equal(inspected.signed, true);
+  assert.equal(inspected.signerCertSha256, 'd026b06835b929d4f0a5e40a30fec1b476eb1292c9ee6f3ed1d1788dab77d58d');
   assert.equal(inspected.sha256, expectedSha);
 
-  // Isolated publish, corrupt-file rejection, backup integrity, and tamper detection
+  // Isolated publish, corrupt-file rejection, backup integrity, signer guard, and tamper detection
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'driveos-rel-test-'));
   try {
     const fakeApk = path.join(tmpDir, 'fake.apk');
@@ -1185,6 +1186,21 @@ test('releaseManager parses real binary AndroidManifest.xml, enforces versioned 
     if (!goodRes.ok) return;
     assert.equal(goodRes.entry.fileName, sampleName);
     assert.equal(goodRes.entry.sha256, expectedSha);
+    assert.equal(goodRes.entry.signerCertSha256, 'd026b06835b929d4f0a5e40a30fec1b476eb1292c9ee6f3ed1d1788dab77d58d');
+
+    // Simulate an existing manifest signed with a DIFFERENT key -> publisher must refuse overwrite!
+    const manifestPath = path.join(tmpDir, 'release-manifest.json');
+    const savedManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    savedManifest.current.signerCertSha256 = '0000000000000000000000000000000000000000000000000000000000000000';
+    fs.writeFileSync(manifestPath, JSON.stringify(savedManifest, null, 2));
+    const mismatchRes = await publishApkRelease({ sourceApkPath: realApkPath, releasesDir: tmpDir });
+    assert.equal(mismatchRes.ok, false);
+    if (!mismatchRes.ok) {
+      assert.match(mismatchRes.error, /signing key mismatch/i);
+    }
+    // Restore real signer cert in temp manifest for tamper test below
+    savedManifest.current.signerCertSha256 = 'd026b06835b929d4f0a5e40a30fec1b476eb1292c9ee6f3ed1d1788dab77d58d';
+    fs.writeFileSync(manifestPath, JSON.stringify(savedManifest, null, 2));
 
     const statusOk = await resolveLatestReleaseStatus(tmpDir, path.resolve('dist'));
     assert.equal(statusOk.verified, true);
@@ -1202,5 +1218,104 @@ test('releaseManager parses real binary AndroidManifest.xml, enforces versioned 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('vehicleStore writes atomic rolling backups and recovers intact user accounts from corrupted DB', async () => {
+  const fs = await import('fs');
+  const os = await import('os');
+  const path = await import('path');
+  const {
+    createEmptyDb,
+    loadDatabaseWithBackupRecovery,
+    writeDatabaseAtomicWithBackup,
+  } = await import('../../server/vehicleStore');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'driveos-db-bak-'));
+  const dbPath = path.join(tmpDir, 'driveos-db.json');
+  const backupDir = path.join(tmpDir, 'backups');
+  try {
+    const db = createEmptyDb();
+    db.vehicles['veh_aaaaaaaaaaaaaaaaaaaa'] = {
+      vehicleId: 'veh_aaaaaaaaaaaaaaaaaaaa',
+      username: 'DRV-TEST-1234',
+      deviceFingerprintHash: 'fp_hash',
+      passwordHash: 'scrypt:16384:8:1:aa:bb',
+      displayName: 'سيارة اختبار النسخة الاحتياطية',
+      requireCarApproval: false,
+      createdAt: '2026-12-27T00:00:00.000Z',
+      updatedAt: '2026-12-27T00:00:00.000Z',
+      lastSeenAt: '2026-12-27T00:00:00.000Z',
+      reportedStorageTotalBytes: 1000,
+      reportedStorageUsedBytes: 100,
+      reportedStorageAvailableBytes: 900,
+      reportedStorageSource: 'browser_quota',
+      syncedVideoIds: ['vid_1234567890abcdef'],
+      failedLoginAttempts: 0,
+      lockedUntilMs: 0,
+    };
+    db.usernameIndex['drv-test-1234'] = 'veh_aaaaaaaaaaaaaaaaaaaa';
+
+    const { backupPath } = writeDatabaseAtomicWithBackup(dbPath, backupDir, db);
+    assert.equal(fs.existsSync(dbPath), true);
+    assert.equal(fs.existsSync(backupPath), true);
+
+    // Simulate sudden power-loss / truncated primary JSON file
+    fs.writeFileSync(dbPath, '{ "vehicles": { corrupted');
+    const recovered = loadDatabaseWithBackupRecovery(dbPath, backupDir);
+    assert.equal(recovered.recoveredFromBackup, true);
+    assert.ok(recovered.corruptPreservedPath && fs.existsSync(recovered.corruptPreservedPath));
+    assert.equal(recovered.db.vehicles['veh_aaaaaaaaaaaaaaaaaaaa']?.username, 'DRV-TEST-1234');
+    assert.deepEqual(recovered.db.vehicles['veh_aaaaaaaaaaaaaaaaaaaa']?.syncedVideoIds, ['vid_1234567890abcdef']);
+    // Primary DB file should now be healthy JSON again
+    const reloaded = loadDatabaseWithBackupRecovery(dbPath, backupDir);
+    assert.equal(reloaded.recoveredFromBackup, false);
+    assert.equal(reloaded.db.vehicles['veh_aaaaaaaaaaaaaaaaaaaa']?.displayName, 'سيارة اختبار النسخة الاحتياطية');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('connected Android project preserves package identity, upgrades versionCode, exposes DriveOsNative bridge, and matches dist/ bundle', async () => {
+  const fs = await import('fs');
+  const path = await import('path');
+
+  const gradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
+  assert.match(gradle, /applicationId\s+["']com\.driveos\.launcher["']/);
+  assert.match(gradle, /minSdk\s+21/);
+  assert.match(gradle, /targetSdk\s+34/);
+  const vcMatch = gradle.match(/versionCode\s+(\d+)/);
+  assert.ok(vcMatch && Number(vcMatch[1]) > 9, 'versionCode must exceed published build 9');
+
+  const bridge = fs.readFileSync(
+    path.resolve('android/app/src/main/java/com/driveos/launcher/DriveOsNativeBridge.java'),
+    'utf8',
+  );
+  for (const method of [
+    'savePersistentValue',
+    'loadPersistentValue',
+    'removePersistentValue',
+    'playAudio',
+    'pauseAudio',
+    'resumeAudio',
+    'stopAudio',
+    'seekAudio',
+    'setAudioVolume',
+    'startNativeLocation',
+    'stopNativeLocation',
+    'getInstalledApps',
+    'launchPackage',
+    'getStorageInfo',
+    'discoverNativeFmRadios',
+    'getRearCameraCapabilities',
+  ]) {
+    assert.ok(bridge.includes(`public `) && bridge.includes(` ${method}(`), `Missing bridge method: ${method}`);
+  }
+
+  const distAssets = fs.readdirSync(path.resolve('dist/assets')).filter((f) => /^index-.*\.js$/.test(f));
+  const androidAssets = fs
+    .readdirSync(path.resolve('android/app/src/main/assets/www/assets'))
+    .filter((f) => /^index-.*\.js$/.test(f));
+  assert.ok(distAssets.length > 0, 'dist/assets main JS bundle missing');
+  assert.deepEqual(androidAssets.sort(), distAssets.sort(), 'Android assets/www must match dist/ bundle exactly');
 });
 

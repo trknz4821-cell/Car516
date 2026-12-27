@@ -1242,8 +1242,11 @@ var __dirname = path.dirname(__filename);
 var ROOT_DIR = path.resolve(__dirname, "..");
 var PRIVATE_DATA_DIR = path.join(ROOT_DIR, "private");
 var DB_FILE_PATH = path.join(PRIVATE_DATA_DIR, "driveos-db.json");
+var BACKUPS_DIR = path.join(PRIVATE_DATA_DIR, "backups");
+var LATEST_BACKUP_PATH = path.join(BACKUPS_DIR, "driveos-db.latest.json");
 var VIDEOS_BASE_DIR = path.join(PRIVATE_DATA_DIR, "vehicle-videos");
 var TEMP_UPLOADS_DIR = path.join(PRIVATE_DATA_DIR, "tmp-uploads");
+var MAX_ROLLING_BACKUPS = 5;
 var MAX_VIDEO_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 var CHUNK_SIZE_BYTES = 1024 * 1024;
 var PAIRING_CODE_TTL_MS = 5 * 60 * 1e3;
@@ -1255,6 +1258,7 @@ var SCRYPT_P = 1;
 var SCRYPT_KEYLEN = 64;
 function ensureDirectories() {
   fs.mkdirSync(PRIVATE_DATA_DIR, { recursive: true });
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
   fs.mkdirSync(VIDEOS_BASE_DIR, { recursive: true });
   fs.mkdirSync(TEMP_UPLOADS_DIR, { recursive: true });
 }
@@ -1425,6 +1429,95 @@ function createEmptyDb() {
     auditLogs: []
   };
 }
+function normalizeDatabaseObject(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const p = parsed;
+  return {
+    ...createEmptyDb(),
+    ...p,
+    schemaVersion: typeof p.schemaVersion === "number" && p.schemaVersion >= 1 ? p.schemaVersion : 1,
+    vehicles: p.vehicles && typeof p.vehicles === "object" ? p.vehicles : {},
+    usernameIndex: p.usernameIndex && typeof p.usernameIndex === "object" ? p.usernameIndex : {},
+    devices: p.devices && typeof p.devices === "object" ? p.devices : {},
+    sessions: p.sessions && typeof p.sessions === "object" ? p.sessions : {},
+    pairingCodes: p.pairingCodes && typeof p.pairingCodes === "object" ? p.pairingCodes : {},
+    pendingApprovals: p.pendingApprovals && typeof p.pendingApprovals === "object" ? p.pendingApprovals : {},
+    videos: p.videos && typeof p.videos === "object" ? p.videos : {},
+    uploads: p.uploads && typeof p.uploads === "object" ? p.uploads : {},
+    auditLogs: Array.isArray(p.auditLogs) ? p.auditLogs : []
+  };
+}
+function loadDatabaseWithBackupRecovery(dbPath, backupDir) {
+  const latestBackupPath = path.join(backupDir, "driveos-db.latest.json");
+  let corruptPreservedPath = null;
+  if (fs.existsSync(dbPath)) {
+    try {
+      const raw = fs.readFileSync(dbPath, "utf8");
+      const normalized = normalizeDatabaseObject(JSON.parse(raw));
+      if (normalized) {
+        return { db: normalized, recoveredFromBackup: false, corruptPreservedPath: null };
+      }
+      throw new Error("Database JSON root is not a valid object");
+    } catch (error) {
+      try {
+        fs.mkdirSync(backupDir, { recursive: true });
+        corruptPreservedPath = path.join(
+          backupDir,
+          `driveos-db.corrupt-${Date.now()}.json`
+        );
+        fs.copyFileSync(dbPath, corruptPreservedPath);
+      } catch {
+        corruptPreservedPath = null;
+      }
+      console.error("[vehicleStore] Primary DB corrupted; attempting backup restore:", error);
+    }
+  }
+  if (fs.existsSync(latestBackupPath)) {
+    try {
+      const rawBackup = fs.readFileSync(latestBackupPath, "utf8");
+      const normalizedBackup = normalizeDatabaseObject(JSON.parse(rawBackup));
+      if (normalizedBackup) {
+        const tmpRestore = `${dbPath}.${process.pid}.${Date.now()}.restore.tmp`;
+        fs.writeFileSync(tmpRestore, JSON.stringify(normalizedBackup, null, 2), { mode: 384 });
+        fs.renameSync(tmpRestore, dbPath);
+        return { db: normalizedBackup, recoveredFromBackup: true, corruptPreservedPath };
+      }
+    } catch (backupErr) {
+      console.error("[vehicleStore] Latest backup restore failed:", backupErr);
+    }
+  }
+  return { db: createEmptyDb(), recoveredFromBackup: false, corruptPreservedPath };
+}
+function writeDatabaseAtomicWithBackup(dbPath, backupDir, db) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.mkdirSync(backupDir, { recursive: true });
+  const serialized = JSON.stringify(db, null, 2);
+  if (!normalizeDatabaseObject(JSON.parse(serialized))) {
+    throw new Error("Refusing to persist invalid database structure");
+  }
+  const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, serialized, { mode: 384 });
+  fs.renameSync(tmpPath, dbPath);
+  const latestBackupPath = path.join(backupDir, "driveos-db.latest.json");
+  const tmpBackupPath = `${latestBackupPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpBackupPath, serialized, { mode: 384 });
+  fs.renameSync(tmpBackupPath, latestBackupPath);
+  const dayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const dailyBackupPath = path.join(backupDir, `driveos-db.${dayKey}.json`);
+  if (!fs.existsSync(dailyBackupPath)) {
+    const tmpDaily = `${dailyBackupPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpDaily, serialized, { mode: 384 });
+    fs.renameSync(tmpDaily, dailyBackupPath);
+    const dailyFiles = fs.readdirSync(backupDir).filter((f) => /^driveos-db\.\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse();
+    for (const stale of dailyFiles.slice(MAX_ROLLING_BACKUPS)) {
+      try {
+        fs.unlinkSync(path.join(backupDir, stale));
+      } catch {
+      }
+    }
+  }
+  return { backupPath: latestBackupPath };
+}
 var VehicleDatabaseStore = class {
   constructor() {
     this.db = createEmptyDb();
@@ -1433,32 +1526,24 @@ var VehicleDatabaseStore = class {
   load() {
     ensureDirectories();
     if (this.loaded) return this.db;
-    try {
-      if (fs.existsSync(DB_FILE_PATH)) {
-        const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          this.db = {
-            ...createEmptyDb(),
-            ...parsed,
-            vehicles: parsed.vehicles && typeof parsed.vehicles === "object" ? parsed.vehicles : {},
-            usernameIndex: parsed.usernameIndex && typeof parsed.usernameIndex === "object" ? parsed.usernameIndex : {},
-            devices: parsed.devices && typeof parsed.devices === "object" ? parsed.devices : {},
-            sessions: parsed.sessions && typeof parsed.sessions === "object" ? parsed.sessions : {},
-            pairingCodes: parsed.pairingCodes && typeof parsed.pairingCodes === "object" ? parsed.pairingCodes : {},
-            pendingApprovals: parsed.pendingApprovals && typeof parsed.pendingApprovals === "object" ? parsed.pendingApprovals : {},
-            videos: parsed.videos && typeof parsed.videos === "object" ? parsed.videos : {},
-            uploads: parsed.uploads && typeof parsed.uploads === "object" ? parsed.uploads : {},
-            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : []
-          };
-        }
-      }
-    } catch (error) {
-      console.error("[vehicleStore] Failed to load DB, starting fresh:", error);
-      this.db = createEmptyDb();
+    const { db, recoveredFromBackup, corruptPreservedPath } = loadDatabaseWithBackupRecovery(
+      DB_FILE_PATH,
+      BACKUPS_DIR
+    );
+    this.db = db;
+    if (recoveredFromBackup) {
+      console.warn(
+        `[vehicleStore] Recovered database from backup${corruptPreservedPath ? ` (corrupt copy saved to ${corruptPreservedPath})` : ""}.`
+      );
     }
     this.loaded = true;
     this.pruneExpired();
+    if (Object.keys(this.db.vehicles).length > 0 && !fs.existsSync(LATEST_BACKUP_PATH)) {
+      try {
+        writeDatabaseAtomicWithBackup(DB_FILE_PATH, BACKUPS_DIR, this.db);
+      } catch {
+      }
+    }
     return this.db;
   }
   get data() {
@@ -1467,10 +1552,7 @@ var VehicleDatabaseStore = class {
   }
   save() {
     ensureDirectories();
-    const tmpPath = `${DB_FILE_PATH}.${process.pid}.${Date.now()}.tmp`;
-    const serialized = JSON.stringify(this.db, null, 2);
-    fs.writeFileSync(tmpPath, serialized, { mode: 384 });
-    fs.renameSync(tmpPath, DB_FILE_PATH);
+    writeDatabaseAtomicWithBackup(DB_FILE_PATH, BACKUPS_DIR, this.db);
   }
   audit(entry) {
     const record = {
@@ -1943,6 +2025,32 @@ function registerVehicleRoutes(app) {
         role: device.role,
         label: device.label
       }
+    });
+  });
+  app.get("/api/vehicle/session-status", (req, res) => {
+    const ctx = authenticateRequest(req);
+    if (!ctx) {
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, authenticated: false });
+      return;
+    }
+    const pendingApprovals = ctx.session.role === "vehicle" ? Object.values(vehicleStore.data.pendingApprovals).filter(
+      (p) => p.vehicleId === ctx.vehicle.vehicleId && p.status === "pending" && p.expiresAtMs > Date.now()
+    ).map((p) => ({
+      requestId: p.requestId,
+      phoneLabel: p.phoneLabel,
+      userAgentSummary: p.userAgentSummary,
+      createdAt: new Date(p.createdAtMs).toISOString(),
+      expiresAt: new Date(p.expiresAtMs).toISOString()
+    })) : [];
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: ctx.session.role,
+      currentDeviceId: ctx.device.deviceId,
+      vehicle: serializeVehiclePublic(ctx.vehicle),
+      pendingApprovals
     });
   });
   app.get("/api/vehicle/me", (req, res) => {
@@ -2970,6 +3078,7 @@ data: ${JSON.stringify({ ok: true, role: ctx.session.role })}
 }
 
 // server/releaseManager.ts
+import { execFileSync } from "child_process";
 import crypto3 from "crypto";
 import fs3 from "fs";
 import path2 from "path";
@@ -3049,6 +3158,21 @@ function detectApkSigningBlockV2V3(buffer) {
   if (blockStart < 0 || blockStart + 8 > buffer.length) return false;
   const sizeHeader = buffer.readBigUInt64LE(blockStart);
   return sizeHeader === sizeFooter;
+}
+function extractSignerCertSha256FromPkcs7(derBytes) {
+  try {
+    const pemOut = execFileSync("openssl", ["pkcs7", "-inform", "DER", "-print_certs"], {
+      input: derBytes,
+      timeout: 5e3
+    });
+    const derCert = execFileSync("openssl", ["x509", "-outform", "DER"], {
+      input: pemOut,
+      timeout: 5e3
+    });
+    return crypto3.createHash("sha256").update(derCert).digest("hex");
+  } catch {
+    return null;
+  }
 }
 function parseBinaryAndroidManifest(axml) {
   if (!Buffer.isBuffer(axml) || axml.length < 36) return null;
@@ -3195,6 +3319,7 @@ async function inspectApkFile(filePath) {
       sha256: "",
       signed: false,
       signatureScheme: "",
+      signerCertSha256: null,
       minAndroid: "Unknown",
       targetAndroid: "Unknown",
       apkModifiedAt: "",
@@ -3219,6 +3344,7 @@ async function inspectApkFile(filePath) {
       sha256: "",
       signed: false,
       signatureScheme: "",
+      signerCertSha256: null,
       minAndroid: "Unknown",
       targetAndroid: "Unknown",
       apkModifiedAt: stat.mtime.toISOString(),
@@ -3239,9 +3365,18 @@ async function inspectApkFile(filePath) {
     const hasDex = Boolean(zip.file("classes.dex"));
     const hasResources = Boolean(zip.file("resources.arsc"));
     const hasV2V3Block = detectApkSigningBlockV2V3(buffer);
-    const hasV1Cert = Object.keys(zip.files).some(
+    const v1CertName = Object.keys(zip.files).find(
       (name) => /^META-INF\/.+\.(RSA|DSA|EC)$/i.test(name)
     );
+    const hasV1Cert = Boolean(v1CertName);
+    let signerCertSha256 = null;
+    if (v1CertName) {
+      const certEntry = zip.file(v1CertName);
+      if (certEntry) {
+        const certDer = await certEntry.async("nodebuffer");
+        signerCertSha256 = extractSignerCertSha256FromPkcs7(certDer);
+      }
+    }
     const signed = hasV2V3Block || hasV1Cert;
     const signatureScheme = hasV2V3Block ? hasV1Cert ? "APK Signature Scheme v2/v3 + v1" : "APK Signature Scheme v2/v3" : hasV1Cert ? "JAR Signature v1" : "";
     let manifest = null;
@@ -3276,6 +3411,7 @@ async function inspectApkFile(filePath) {
       sha256,
       signed,
       signatureScheme,
+      signerCertSha256,
       minAndroid: formatApiLevelLabel(manifest?.minSdkVersion ?? null, false),
       targetAndroid: formatApiLevelLabel(manifest?.targetSdkVersion ?? null, true),
       apkModifiedAt: stat.mtime.toISOString(),
@@ -3298,6 +3434,7 @@ async function inspectApkFile(filePath) {
       sha256: "",
       signed: false,
       signatureScheme: "",
+      signerCertSha256: null,
       minAndroid: "Unknown",
       targetAndroid: "Unknown",
       apkModifiedAt: stat.mtime.toISOString(),
@@ -3357,11 +3494,25 @@ async function publishApkRelease(options) {
     current: null,
     history: []
   };
-  if (existing.current && !options.allowDowngrade && inspection.manifest.versionCode < existing.current.versionCode) {
-    return {
-      ok: false,
-      error: `Refused downgrade: candidate build ${inspection.manifest.versionCode} is older than active build ${existing.current.versionCode}.`
-    };
+  if (existing.current) {
+    if (existing.current.packageName && inspection.manifest.packageName !== existing.current.packageName) {
+      return {
+        ok: false,
+        error: `Refused package mismatch: candidate package "${inspection.manifest.packageName}" does not match "${existing.current.packageName}".`
+      };
+    }
+    if (!options.allowDowngrade && inspection.manifest.versionCode < existing.current.versionCode) {
+      return {
+        ok: false,
+        error: `Refused downgrade: candidate build ${inspection.manifest.versionCode} is older than active build ${existing.current.versionCode}.`
+      };
+    }
+    if (!options.allowNewSigner && existing.current.signerCertSha256 && inspection.signerCertSha256 && inspection.signerCertSha256 !== existing.current.signerCertSha256) {
+      return {
+        ok: false,
+        error: `Refused signing key mismatch: candidate cert SHA-256 (${inspection.signerCertSha256}) does not match original release cert (${existing.current.signerCertSha256}). Installing it would fail over v${existing.current.version} (INSTALL_FAILED_UPDATE_INCOMPATIBLE).`
+      };
+    }
   }
   const versionedName = buildVersionedApkFileName(
     inspection.manifest.versionName,
@@ -3407,6 +3558,7 @@ async function publishApkRelease(options) {
     targetAndroid: inspection.targetAndroid,
     signed: inspection.signed,
     signatureScheme: inspection.signatureScheme,
+    signerCertSha256: inspection.signerCertSha256,
     publishedAt: existing.current?.sha256 === inspection.sha256 ? existing.current.publishedAt : nowIso,
     apkModifiedAt: inspection.apkModifiedAt,
     apkWebBundle: inspection.apkWebBundle,

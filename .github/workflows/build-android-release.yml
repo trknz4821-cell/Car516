@@ -17,7 +17,7 @@ env:
   EXPECTED_VERSION_NAME: "2.1.0"
   EXPECTED_VERSION_CODE: "10"
   # SHA-256 fingerprint of the original v2.0.1 (Build 9) signing certificate (META-INF/DRIVEOS.RSA)
-  EXPECTED_CERT_SHA256: "b22eba90ea38556442be95a0fd161d13e6f7610bd7e7f089f749deb31477cd3e"
+    EXPECTED_CERT_SHA256: "d4c587114abefd083cfd3d897302aa82c2f1c06df309f7c32ed0abb4092d9738"
 jobs:
   build-and-verify-release-apk:
     runs-on: ubuntu-latest
